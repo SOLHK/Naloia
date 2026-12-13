@@ -1,0 +1,500 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Naloia iOS 插件发布站</title>
+    <meta
+      name="description"
+      content="Naloia 官方 iOS 插件发布站：提供 FanqieX、Honggo、Dye 与 WeChatStyle 最新版本同步与直链下载。"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Chivo+Mono:wght@400;500;800&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="styles/main.css" />
+  </head>
+  <body>
+    <header class="masthead">
+      <div class="container masthead__inner">
+        <a class="wordmark" href="#top" aria-label="Naloia 首页">
+          <span class="wordmark__mark" aria-hidden="true"></span>
+          <span>Naloia</span>
+        </a>
+        <nav aria-label="主导航">
+          <ul class="nav-links">
+            <li><a href="#plugins">插件下载</a></li>
+            <li><a href="#install">安装说明</a></li>
+            <li><a href="#community">频道与群组</a></li>
+            <li>
+              <a
+                class="nav-cta"
+                href="https://t.me/Naloiafeed"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                加入频道
+              </a>
+            </li>
+          </ul>
+        </nav>
+      </div>
+    </header>
+
+    <main id="top">
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="container hero__grid">
+          <div class="hero__copy">
+            <h1 id="hero-title" class="hero__title">Naloia iOS 插件发布站</h1>
+            <p class="hero__lead">
+              集中发布 FanqieX、Honggo、Dye 与 WeChatStyle，自动同步 GitHub
+              Releases 并提供高速直链下载。
+            </p>
+            <div class="hero__actions">
+              <a class="btn btn--primary" href="#plugins">浏览并下载插件</a>
+              <a
+                class="btn"
+                href="https://t.me/naloiachat"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                加入交流群
+              </a>
+            </div>
+          </div>
+
+          <aside class="station-plate" aria-label="当前最新版本一览">
+            <div class="station-plate__head">
+              <span class="station-plate__title">最新发布看板</span>
+              <span id="board-sync-status">同步自 GitHub Releases</span>
+            </div>
+            <ul class="station-list" id="hero-board-list">
+              <li class="station-row">
+                <div class="station-row__id">
+                  <span class="swatch swatch--fanqie" aria-hidden="true"></span>
+                  <div>
+                    <a class="station-row__name" href="#plugin-fanqiex">FanqieX</a>
+                    <div class="station-row__host">番茄小说</div>
+                  </div>
+                </div>
+                <span class="station-row__ver num">v2.0.3</span>
+                <a class="station-row__go" href="/download/fanqiex/v2.0.3/FanqieX-2.0.3.dylib">下载</a>
+              </li>
+              <li class="station-row">
+                <div class="station-row__id">
+                  <span class="swatch swatch--honggo" aria-hidden="true"></span>
+                  <div>
+                    <a class="station-row__name" href="#plugin-honggo">Honggo</a>
+                    <div class="station-row__host">红果短剧</div>
+                  </div>
+                </div>
+                <span class="station-row__ver num">v1.6.2</span>
+                <a class="station-row__go" href="/download/honggo/v1.6.2/Honggo-1.6.2.dylib">下载</a>
+              </li>
+              <li class="station-row">
+                <div class="station-row__id">
+                  <span class="swatch swatch--dye" aria-hidden="true"></span>
+                  <div>
+                    <a class="station-row__name" href="#plugin-dye">Dye</a>
+                    <div class="station-row__host">抖音</div>
+                  </div>
+                </div>
+                <span class="station-row__ver num">2.0.3</span>
+                <a class="station-row__go" href="/download/dye/Dye_2.0.3/Dye.dylib">下载</a>
+              </li>
+              <li class="station-row">
+                <div class="station-row__id">
+                  <span class="swatch swatch--wechat" aria-hidden="true"></span>
+                  <div>
+                    <a class="station-row__name" href="#plugin-wechatstyle">WeChatStyle</a>
+                    <div class="station-row__host">微信</div>
+                  </div>
+                </div>
+                <span class="station-row__ver num">v1.7.8</span>
+                <a class="station-row__go" href="/download/wechatstyle/v1.7.8/WeChatStyle-1.7.8.dylib">下载</a>
+              </li>
+            </ul>
+            <div class="station-plate__foot">
+              <span>新版本优先发布于 Telegram @Naloiafeed</span>
+              <span>4 款插件</span>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <section id="plugins" class="band--ink" aria-labelledby="plugins-heading">
+        <div class="container">
+          <div class="section-head">
+            <div>
+              <h2 id="plugins-heading">插件与安装包</h2>
+              <p class="section-head__sub">
+                按宿主应用区分，支持切换历史版本、展开更新日志与选择注入版或越狱版安装包。
+              </p>
+            </div>
+            <div class="choice-strip" role="group" aria-label="按插件筛选" id="plugin-filter">
+              <button class="choice-btn" type="button" data-filter="all" aria-pressed="true">全部</button>
+              <button class="choice-btn" type="button" data-filter="fanqiex" aria-pressed="false">FanqieX</button>
+              <button class="choice-btn" type="button" data-filter="honggo" aria-pressed="false">Honggo</button>
+              <button class="choice-btn" type="button" data-filter="dye" aria-pressed="false">Dye</button>
+              <button class="choice-btn" type="button" data-filter="wechatstyle" aria-pressed="false">WeChatStyle</button>
+            </div>
+          </div>
+
+          <div class="plugin-stack" id="plugin-stack">
+            <!-- Pre-rendered fallback for zero-JS / initial paint; hydrated live by app.js -->
+            <article class="plugin-panel" id="plugin-fanqiex" data-plugin-id="fanqiex">
+              <div class="plugin-panel__top">
+                <div>
+                  <div class="plugin-panel__heading">
+                    <span class="swatch swatch--fanqie" aria-hidden="true"></span>
+                    <h3 class="plugin-panel__name">FanqieX</h3>
+                    <span class="plugin-panel__tag">番茄小说</span>
+                    <span class="plugin-panel__tag">7.4.3 至 7.4.7</span>
+                  </div>
+                  <p class="plugin-panel__summary">
+                    广告过滤、书架净化与原生液态玻璃界面，内置 240Hz 动态 Dock 与听书二级弹窗玻璃化。
+                  </p>
+                </div>
+                <div class="plugin-panel__release-box">
+                  <span class="plugin-panel__version num">v2.0.3</span>
+                  <span class="plugin-panel__date">2026-12-06</span>
+                </div>
+              </div>
+              <div class="asset-table-wrap">
+                <table class="asset-table">
+                  <thead>
+                    <tr>
+                      <th>包类型</th>
+                      <th>文件名</th>
+                      <th>适用环境</th>
+                      <th>大小</th>
+                      <th>下载</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td><span class="asset-kind asset-kind--dylib">注入版 .dylib</span></td>
+                      <td class="asset-name">FanqieX-2.0.3.dylib</td>
+                      <td class="asset-env">巨魔 / 自签注入</td>
+                      <td class="asset-size num">1.93 MB</td>
+                      <td class="asset-actions">
+                        <a class="btn btn--primary btn--compact" href="/download/fanqiex/v2.0.3/FanqieX-2.0.3.dylib">直链下载</a>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td><span class="asset-kind">Rootless .deb</span></td>
+                      <td class="asset-name">FanqieX-2.0.3-rootless.deb</td>
+                      <td class="asset-env">无根越狱</td>
+                      <td class="asset-size num">921 KB</td>
+                      <td class="asset-actions">
+                        <a class="btn btn--ink-outline btn--compact" href="/download/fanqiex/v2.0.3/FanqieX-2.0.3-rootless.deb">直链下载</a>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td><span class="asset-kind">Rootful .deb</span></td>
+                      <td class="asset-name">FanqieX-2.0.3-rootful.deb</td>
+                      <td class="asset-env">有根越狱</td>
+                      <td class="asset-size num">921 KB</td>
+                      <td class="asset-actions">
+                        <a class="btn btn--ink-outline btn--compact" href="/download/fanqiex/v2.0.3/FanqieX-2.0.3-rootful.deb">直链下载</a>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <div class="plugin-panel__foot">
+                <a class="asset-gh-link" href="https://github.com/SOLHK/FanqieX/releases" target="_blank" rel="noopener noreferrer">查看 GitHub Releases</a>
+                <div class="plugin-panel__repo-links">
+                  <a href="https://github.com/SOLHK/FanqieX" target="_blank" rel="noopener noreferrer">SOLHK/FanqieX</a>
+                </div>
+              </div>
+            </article>
+
+            <article class="plugin-panel" id="plugin-honggo" data-plugin-id="honggo">
+              <div class="plugin-panel__top">
+                <div>
+                  <div class="plugin-panel__heading">
+                    <span class="swatch swatch--honggo" aria-hidden="true"></span>
+                    <h3 class="plugin-panel__name">Honggo</h3>
+                    <span class="plugin-panel__tag">红果短剧</span>
+                    <span class="plugin-panel__tag">iOS 15.0.1+ / arm64</span>
+                  </div>
+                  <p class="plugin-panel__summary">
+                    红果短剧去广告与原生液态玻璃增强，支持悬浮底栏、动作图标、字体导入与外观预设。
+                  </p>
+                </div>
+                <div class="plugin-panel__release-box">
+                  <span class="plugin-panel__version num">v1.6.2</span>
+                  <span class="plugin-panel__date">2026-12-07</span>
+                </div>
+              </div>
+              <div class="asset-table-wrap">
+                <table class="asset-table">
+                  <thead>
+                    <tr>
+                      <th>包类型</th>
+                      <th>文件名</th>
+                      <th>适用环境</th>
+                      <th>大小</th>
+                      <th>下载</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td><span class="asset-kind asset-kind--dylib">注入版 .dylib</span></td>
+                      <td class="asset-name">Honggo-1.6.2.dylib</td>
+                      <td class="asset-env">巨魔 / 自签注入</td>
+                      <td class="asset-size num">2.00 MB</td>
+                      <td class="asset-actions">
+                        <a class="btn btn--primary btn--compact" href="/download/honggo/v1.6.2/Honggo-1.6.2.dylib">直链下载</a>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <div class="plugin-panel__foot">
+                <a class="asset-gh-link" href="https://github.com/SOLHK/Honggo/releases" target="_blank" rel="noopener noreferrer">查看 GitHub Releases</a>
+                <div class="plugin-panel__repo-links">
+                  <a href="https://github.com/SOLHK/Honggo" target="_blank" rel="noopener noreferrer">SOLHK/Honggo</a>
+                </div>
+              </div>
+            </article>
+
+            <article class="plugin-panel" id="plugin-dye" data-plugin-id="dye">
+              <div class="plugin-panel__top">
+                <div>
+                  <div class="plugin-panel__heading">
+                    <span class="swatch swatch--dye" aria-hidden="true"></span>
+                    <h3 class="plugin-panel__name">Dye</h3>
+                    <span class="plugin-panel__tag">抖音</span>
+                    <span class="plugin-panel__tag">适配 41.2.0+</span>
+                  </div>
+                  <p class="plugin-panel__summary">
+                    TikTok / Siri AI 动态液态 Dock、智能纯净模式、智能内容过滤与播放控制增强。
+                  </p>
+                </div>
+                <div class="plugin-panel__release-box">
+                  <span class="plugin-panel__version num">2.0.3</span>
+                  <span class="plugin-panel__date">2026-12-04</span>
+                </div>
+              </div>
+              <div class="asset-table-wrap">
+                <table class="asset-table">
+                  <thead>
+                    <tr>
+                      <th>包类型</th>
+                      <th>文件名</th>
+                      <th>适用环境</th>
+                      <th>大小</th>
+                      <th>下载</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td><span class="asset-kind asset-kind--dylib">注入版 .dylib</span></td>
+                      <td class="asset-name">Dye.dylib</td>
+                      <td class="asset-env">巨魔 / 自签注入</td>
+                      <td class="asset-size num">6.82 MB</td>
+                      <td class="asset-actions">
+                        <a class="btn btn--primary btn--compact" href="/download/dye/Dye_2.0.3/Dye.dylib">直链下载</a>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td><span class="asset-kind">Rootless .deb</span></td>
+                      <td class="asset-name">Dye_2.0.3_arm64-rootless.deb</td>
+                      <td class="asset-env">无根越狱</td>
+                      <td class="asset-size num">1.67 MB</td>
+                      <td class="asset-actions">
+                        <a class="btn btn--ink-outline btn--compact" href="/download/dye/Dye_2.0.3/Dye_2.0.3_arm64-rootless.deb">直链下载</a>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td><span class="asset-kind">Roothide .deb</span></td>
+                      <td class="asset-name">Dye_2.0.3_arm64e-roothide.deb</td>
+                      <td class="asset-env">隐根越狱</td>
+                      <td class="asset-size num">1.67 MB</td>
+                      <td class="asset-actions">
+                        <a class="btn btn--ink-outline btn--compact" href="/download/dye/Dye_2.0.3/Dye_2.0.3_arm64e-roothide.deb">直链下载</a>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <div class="plugin-panel__foot">
+                <a class="asset-gh-link" href="https://github.com/SOLHK/DYe/releases" target="_blank" rel="noopener noreferrer">查看 GitHub Releases</a>
+                <div class="plugin-panel__repo-links">
+                  <a href="https://github.com/SOLHK/DYe" target="_blank" rel="noopener noreferrer">SOLHK/DYe</a>
+                </div>
+              </div>
+            </article>
+
+            <article class="plugin-panel" id="plugin-wechatstyle" data-plugin-id="wechatstyle">
+              <div class="plugin-panel__top">
+                <div>
+                  <div class="plugin-panel__heading">
+                    <span class="swatch swatch--wechat" aria-hidden="true"></span>
+                    <h3 class="plugin-panel__name">WeChatStyle</h3>
+                    <span class="plugin-panel__tag">微信</span>
+                    <span class="plugin-panel__tag">基线 8.0.81 / iOS 26+</span>
+                  </div>
+                  <p class="plugin-panel__summary">
+                    iOS 微信液态玻璃与手势交互增强，支持内容区全局滑动返回、120Hz 与界面布局优化。
+                  </p>
+                </div>
+                <div class="plugin-panel__release-box">
+                  <span class="plugin-panel__version num">v1.7.8</span>
+                  <span class="plugin-panel__date">2026-12-12</span>
+                </div>
+              </div>
+              <div class="asset-table-wrap">
+                <table class="asset-table">
+                  <thead>
+                    <tr>
+                      <th>包类型</th>
+                      <th>文件名</th>
+                      <th>适用环境</th>
+                      <th>大小</th>
+                      <th>下载</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td><span class="asset-kind asset-kind--dylib">注入版 .dylib</span></td>
+                      <td class="asset-name">WeChatStyle-1.7.8.dylib</td>
+                      <td class="asset-env">巨魔 / 自签注入</td>
+                      <td class="asset-size num">939 KB</td>
+                      <td class="asset-actions">
+                        <a class="btn btn--primary btn--compact" href="/download/wechatstyle/v1.7.8/WeChatStyle-1.7.8.dylib">直链下载</a>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <div class="plugin-panel__foot">
+                <a class="asset-gh-link" href="https://github.com/SOLHK/WeChatStyle/releases" target="_blank" rel="noopener noreferrer">查看 GitHub Releases</a>
+                <div class="plugin-panel__repo-links">
+                  <a href="https://github.com/SOLHK/WeChatStyle" target="_blank" rel="noopener noreferrer">SOLHK/WeChatStyle</a>
+                </div>
+              </div>
+            </article>
+          </div>
+
+          <div class="sync-bar">
+            <span id="sync-meta">所有安装包通过本站中转代理自 GitHub Releases</span>
+            <button class="sync-refresh" type="button" id="refresh-btn">刷新最新版本</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="install" class="band--paper" aria-labelledby="install-heading">
+        <div class="container">
+          <div class="section-head section-head--paper">
+            <div>
+              <h2 id="install-heading">如何选择安装包</h2>
+              <p class="section-head__sub">
+                所有插件均为 iOS 动态库或越狱包，不是独立 App。请按设备环境选择对应格式。
+              </p>
+            </div>
+          </div>
+
+          <div class="guide-grid">
+            <article class="guide-plate">
+              <h3>巨魔与自签用户下载 .dylib</h3>
+              <ol class="guide-list">
+                <li>在上方插件列表下载对应版本的 <strong>.dylib</strong> 文件。</li>
+                <li>使用巨魔注入工具或常用签名工具，将插件注入目标 App 的 IPA 并安装。</li>
+                <li>升级新版本时，先移除旧版同名插件，仅保留一份新插件。</li>
+              </ol>
+            </article>
+
+            <article class="guide-plate">
+              <h3>越狱设备按架构选择 .deb</h3>
+              <ol class="guide-list">
+                <li>无根越狱（Dopamine 等）选择 <strong>rootless.deb</strong>。</li>
+                <li>隐根越狱选择 <strong>roothide.deb</strong>，有根越狱选择 <strong>rootful.deb</strong>。</li>
+                <li>通过 Sileo、Zebra 或 Filza 安装后重启目标 App 即可在设置内看到入口。</li>
+              </ol>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="community" class="band--community" aria-labelledby="community-heading">
+        <div class="container">
+          <div class="section-head section-head--paper">
+            <div>
+              <h2 id="community-heading">官方频道与交流群</h2>
+              <p class="section-head__sub">
+                版本更新优先在 Telegram 频道推送，问题反馈与真机适配交流请前往交流群。
+              </p>
+            </div>
+          </div>
+
+          <div class="community-grid">
+            <article class="community-plate">
+              <div>
+                <h3 class="community-plate__handle">Telegram 频道 @Naloiafeed</h3>
+                <p class="community-plate__desc">
+                  第一时间获取 FanqieX、Honggo、Dye、WeChatStyle 新版本发布与更新公告。
+                </p>
+              </div>
+              <div>
+                <a
+                  class="btn btn--primary"
+                  href="https://t.me/Naloiafeed"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  打开 Naloiafeed 频道
+                </a>
+              </div>
+            </article>
+
+            <article class="community-plate">
+              <div>
+                <h3 class="community-plate__handle">Telegram 交流群 @naloiachat</h3>
+                <p class="community-plate__desc">
+                  插件使用疑问、版本适配反馈、外观预设分享与日常交流。
+                </p>
+              </div>
+              <div>
+                <a
+                  class="btn"
+                  href="https://t.me/naloiachat"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  加入 naloiachat 交流群
+                </a>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <div>
+          <div class="footer-brand">Naloia</div>
+          <p class="footer-meta">iOS 插件发布站，构建产物同步自 SOLHK GitHub Releases。</p>
+        </div>
+        <ul class="footer-links">
+          <li>
+            <a href="https://t.me/Naloiafeed" target="_blank" rel="noopener noreferrer">Telegram 频道</a>
+          </li>
+          <li>
+            <a href="https://t.me/naloiachat" target="_blank" rel="noopener noreferrer">Telegram 交流群</a>
+          </li>
+          <li>
+            <a href="https://github.com/SOLHK" target="_blank" rel="noopener noreferrer">GitHub</a>
+          </li>
+        </ul>
+      </div>
+    </footer>
+
+    <script type="module" src="app.js"></script>
+  </body>
+</html>
