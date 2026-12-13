@@ -135,6 +135,7 @@ test("handleDownloadProxy enforces plugin allowlist and safe filenames", async (
   const unknownPlugin = await handleDownloadProxy(
     new Request("https://naloia.example/download/evil/v1/a.dylib"),
     {},
+    null,
     mockFetch
   );
   assert.equal(unknownPlugin.status, 404);
@@ -142,6 +143,7 @@ test("handleDownloadProxy enforces plugin allowlist and safe filenames", async (
   const traversal = await handleDownloadProxy(
     new Request("https://naloia.example/download/fanqiex/v2.0.3/..%2Fsecret.dylib"),
     {},
+    null,
     mockFetch
   );
   assert.equal(traversal.status, 400);
@@ -149,6 +151,7 @@ test("handleDownloadProxy enforces plugin allowlist and safe filenames", async (
   const ok = await handleDownloadProxy(
     new Request("https://naloia.example/download/honggo/v1.7.1-test/Honggo-1.7.1.dylib"),
     {},
+    null,
     mockFetch
   );
   assert.equal(ok.status, 200);
@@ -164,6 +167,7 @@ test("handleArtifactDownloadProxy validates allowlist and token", async () => {
   const noToken = await handleArtifactDownloadProxy(
     new Request("https://naloia.example/download-artifact/wechatstyle/998877/WeChatStyle-1.8.0-dylib.zip"),
     {},
+    null,
     mockFetch
   );
   assert.equal(noToken.status, 503);
@@ -171,6 +175,7 @@ test("handleArtifactDownloadProxy validates allowlist and token", async () => {
   const badId = await handleArtifactDownloadProxy(
     new Request("https://naloia.example/download-artifact/wechatstyle/abc/WeChatStyle-1.8.0-dylib.zip"),
     { GITHUB_TOKEN: "t" },
+    null,
     mockFetch
   );
   assert.equal(badId.status, 400);
@@ -178,6 +183,7 @@ test("handleArtifactDownloadProxy validates allowlist and token", async () => {
   const ok = await handleArtifactDownloadProxy(
     new Request("https://naloia.example/download-artifact/wechatstyle/998877/WeChatStyle-1.8.0-dylib.zip"),
     { GITHUB_TOKEN: "t" },
+    null,
     mockFetch
   );
   assert.equal(ok.status, 200);

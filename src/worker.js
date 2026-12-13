@@ -264,7 +264,33 @@ export async function handleReleasesApi(request, env, ctx, fetchImpl = fetch) {
   return response;
 }
 
-export async function handleDownloadProxy(request, env, fetchImpl = fetch) {
+async function fetchFollowSignedRedirect(upstreamUrl, headers, method, fetchImpl) {
+  // Step 1: Hit GitHub with optional Authorization, do not auto-follow so we don't leak/stall auth on CDN blob redirects.
+  const first = await fetchImpl(upstreamUrl, {
+    method,
+    headers,
+    redirect: "manual"
+  });
+
+  if (first.status >= 300 && first.status < 400) {
+    const location = first.headers.get("location");
+    if (location) {
+      return fetchImpl(location, {
+        method,
+        headers: { "user-agent": "Naloia-Release-Hub/2.0" },
+        redirect: "follow",
+        cf: {
+          cacheEverything: true,
+          cacheTtl: DOWNLOAD_CACHE_TTL_SECONDS
+        }
+      });
+    }
+  }
+
+  return first;
+}
+
+export async function handleDownloadProxy(request, env, ctx = null, fetchImpl = fetch) {
   const url = new URL(request.url);
   const parts = url.pathname.split("/").filter(Boolean);
   if (parts.length !== 4 || parts[0] !== "download") {
@@ -297,6 +323,18 @@ export async function handleDownloadProxy(request, env, fetchImpl = fetch) {
     return jsonResponse({ error: "Invalid asset request" }, 400);
   }
 
+  const cache = typeof caches !== "undefined" ? caches.default : null;
+  const cacheKey = new Request(`${url.origin}${url.pathname}`, { method: "GET" });
+
+  if (cache && request.method === "GET") {
+    const cached = await cache.match(cacheKey);
+    if (cached) {
+      const hitHeaders = new Headers(cached.headers);
+      hitHeaders.set("x-naloia-cache", "HIT");
+      return new Response(cached.body, { status: cached.status, headers: hitHeaders });
+    }
+  }
+
   const upstreamUrl = `https://github.com/${plugin.repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(filename)}`;
   const upstreamHeaders = {
     "user-agent": "Naloia-Release-Hub/2.0"
@@ -305,11 +343,12 @@ export async function handleDownloadProxy(request, env, fetchImpl = fetch) {
     upstreamHeaders.authorization = `Bearer ${env.GITHUB_TOKEN}`;
   }
 
-  const upstream = await fetchImpl(upstreamUrl, {
-    method: request.method === "HEAD" ? "HEAD" : "GET",
-    headers: upstreamHeaders,
-    redirect: "follow"
-  });
+  const upstream = await fetchFollowSignedRedirect(
+    upstreamUrl,
+    upstreamHeaders,
+    request.method === "HEAD" ? "HEAD" : "GET",
+    fetchImpl
+  );
 
   if (!upstream.ok) {
     return jsonResponse(
@@ -324,17 +363,29 @@ export async function handleDownloadProxy(request, env, fetchImpl = fetch) {
   if (contentLength) {
     headers.set("content-length", contentLength);
   }
+  const etag = upstream.headers.get("etag");
+  if (etag) {
+    headers.set("etag", etag);
+  }
+  headers.set("accept-ranges", "bytes");
   headers.set("content-disposition", `attachment; filename="${filename}"`);
-  headers.set("cache-control", `public, max-age=${DOWNLOAD_CACHE_TTL_SECONDS}`);
+  headers.set("cache-control", `public, max-age=${DOWNLOAD_CACHE_TTL_SECONDS}, s-maxage=${DOWNLOAD_CACHE_TTL_SECONDS}, immutable`);
   headers.set("x-content-type-options", "nosniff");
+  headers.set("x-naloia-cache", "MISS");
 
-  return new Response(request.method === "HEAD" ? null : upstream.body, {
+  const response = new Response(request.method === "HEAD" ? null : upstream.body, {
     status: 200,
     headers
   });
+
+  if (cache && request.method === "GET" && ctx && typeof ctx.waitUntil === "function") {
+    ctx.waitUntil(cache.put(cacheKey, response.clone()));
+  }
+
+  return response;
 }
 
-export async function handleArtifactDownloadProxy(request, env, fetchImpl = fetch) {
+export async function handleArtifactDownloadProxy(request, env, ctx = null, fetchImpl = fetch) {
   const url = new URL(request.url);
   const parts = url.pathname.split("/").filter(Boolean);
   if (parts.length !== 4 || parts[0] !== "download-artifact") {
@@ -376,12 +427,25 @@ export async function handleArtifactDownloadProxy(request, env, fetchImpl = fetc
     );
   }
 
+  const cache = typeof caches !== "undefined" ? caches.default : null;
+  const cacheKey = new Request(`${url.origin}${url.pathname}`, { method: "GET" });
+
+  if (cache && request.method === "GET") {
+    const cached = await cache.match(cacheKey);
+    if (cached) {
+      const hitHeaders = new Headers(cached.headers);
+      hitHeaders.set("x-naloia-cache", "HIT");
+      return new Response(cached.body, { status: cached.status, headers: hitHeaders });
+    }
+  }
+
   const upstreamUrl = `https://api.github.com/repos/${plugin.repo}/actions/artifacts/${artifactId}/zip`;
-  const upstream = await fetchImpl(upstreamUrl, {
-    method: request.method === "HEAD" ? "HEAD" : "GET",
-    headers: githubHeaders(env),
-    redirect: "follow"
-  });
+  const upstream = await fetchFollowSignedRedirect(
+    upstreamUrl,
+    githubHeaders(env),
+    request.method === "HEAD" ? "HEAD" : "GET",
+    fetchImpl
+  );
 
   if (!upstream.ok) {
     return jsonResponse(
@@ -396,14 +460,22 @@ export async function handleArtifactDownloadProxy(request, env, fetchImpl = fetc
   if (contentLength) {
     headers.set("content-length", contentLength);
   }
+  headers.set("accept-ranges", "bytes");
   headers.set("content-disposition", `attachment; filename="${filename}"`);
-  headers.set("cache-control", "public, max-age=3600");
+  headers.set("cache-control", `public, max-age=${DOWNLOAD_CACHE_TTL_SECONDS}, s-maxage=${DOWNLOAD_CACHE_TTL_SECONDS}, immutable`);
   headers.set("x-content-type-options", "nosniff");
+  headers.set("x-naloia-cache", "MISS");
 
-  return new Response(request.method === "HEAD" ? null : upstream.body, {
+  const response = new Response(request.method === "HEAD" ? null : upstream.body, {
     status: 200,
     headers
   });
+
+  if (cache && request.method === "GET" && ctx && typeof ctx.waitUntil === "function") {
+    ctx.waitUntil(cache.put(cacheKey, response.clone()));
+  }
+
+  return response;
 }
 
 export default {
@@ -421,14 +493,14 @@ export default {
       if (request.method !== "GET" && request.method !== "HEAD") {
         return jsonResponse({ error: "Method not allowed" }, 405);
       }
-      return handleDownloadProxy(request, env);
+      return handleDownloadProxy(request, env, ctx);
     }
 
     if (url.pathname.startsWith("/download-artifact/")) {
       if (request.method !== "GET" && request.method !== "HEAD") {
         return jsonResponse({ error: "Method not allowed" }, 405);
       }
-      return handleArtifactDownloadProxy(request, env);
+      return handleArtifactDownloadProxy(request, env, ctx);
     }
 
     if (env && env.ASSETS) {
