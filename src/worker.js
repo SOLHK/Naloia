@@ -2,12 +2,17 @@ import {
   SITE,
   PLUGINS,
   normalizeRelease,
+  selectChannelReleases,
   buildFallbackPluginData,
-  isInstallableAsset
+  buildPluginLinks,
+  buildArtifactDownloadPath,
+  isInstallableAsset,
+  isPluginArtifact
 } from "./plugins.js";
 
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9._+-]+$/;
-const API_CACHE_TTL_SECONDS = 300;
+const NUMERIC_ID_RE = /^[0-9]+$/;
+const API_CACHE_TTL_SECONDS = 240;
 const DOWNLOAD_CACHE_TTL_SECONDS = 86400;
 
 function jsonResponse(data, status = 200, extraHeaders = {}) {
@@ -20,18 +25,109 @@ function jsonResponse(data, status = 200, extraHeaders = {}) {
   });
 }
 
-async function fetchPluginReleases(plugin, env, fetchImpl = fetch) {
+function githubHeaders(env) {
   const headers = {
-    "user-agent": "Naloia-Release-Hub/1.0",
+    "user-agent": "Naloia-Release-Hub/2.0",
     "accept": "application/vnd.github+json"
   };
   if (env && env.GITHUB_TOKEN) {
     headers.authorization = `Bearer ${env.GITHUB_TOKEN}`;
   }
+  return headers;
+}
+
+function extractVersionCore(text) {
+  const m = String(text || "").match(/(\d+\.\d+(?:\.\d+)?)/);
+  return m ? m[1] : "";
+}
+
+function compareSemverCore(a, b) {
+  if (!a || !b) return 0;
+  const pa = a.split(".").map((n) => Number(n) || 0);
+  const pb = b.split(".").map((n) => Number(n) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i += 1) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+function extractVersionLabel(text, fallbackTag) {
+  const m = String(text || "").match(/(\d+\.\d+(?:\.\d+)?(?:[-._]?(?:test|beta\d*|rc\d*))?)/i);
+  return m ? `${m[1]}-test` : fallbackTag;
+}
+
+async function fetchLatestTestActionBuild(plugin, latestRelease, env, fetchImpl) {
+  const branch = plugin.testBranch || "test";
+  const headers = githubHeaders(env);
+  const latestReleaseDateMs = latestRelease ? Date.parse(latestRelease.publishedAt || "") || 0 : 0;
+  const latestReleaseVer = latestRelease ? extractVersionCore(latestRelease.tag || latestRelease.name) : "";
+
+  try {
+    const runsRes = await fetchImpl(
+      `https://api.github.com/repos/${plugin.repo}/actions/runs?branch=${encodeURIComponent(branch)}&status=success&per_page=1`,
+      { headers }
+    );
+    if (!runsRes.ok) return null;
+    const runsData = await runsRes.json();
+    const run = Array.isArray(runsData.workflow_runs) ? runsData.workflow_runs[0] : null;
+    if (!run || !run.id) return null;
+
+    const runDateMs = Date.parse(run.updated_at || run.created_at || "") || 0;
+    // Only synthesize a CI test build when the test branch Actions run is meaningfully newer (> 5 min) than the latest Release.
+    if (latestReleaseDateMs && runDateMs <= latestReleaseDateMs + 5 * 60 * 1000) {
+      return null;
+    }
+
+    const artRes = await fetchImpl(
+      `https://api.github.com/repos/${plugin.repo}/actions/runs/${run.id}/artifacts`,
+      { headers }
+    );
+    if (!artRes.ok) return null;
+    const artData = await artRes.json();
+    const artifacts = Array.isArray(artData.artifacts)
+      ? artData.artifacts.filter((a) => a && !a.expired && isPluginArtifact(a.name))
+      : [];
+
+    if (artifacts.length === 0) return null;
+
+    const primary = artifacts[0];
+    const runVer = extractVersionCore(`${run.name || ""} ${primary.name || ""}`);
+    // Do not downgrade a rich Release (direct .dylib + .deb) to a CI .zip when it's the exact same version.
+    if (latestReleaseVer && runVer && compareSemverCore(runVer, latestReleaseVer) <= 0) {
+      return null;
+    }
+
+    const hasToken = Boolean(env && env.GITHUB_TOKEN);
+    const filename = primary.name.endsWith(".zip") ? primary.name : `${primary.name}.zip`;
+    const tag = extractVersionLabel(run.name || primary.name, `test-${String(run.head_sha || "").slice(0, 7)}`);
+
+    return {
+      id: primary.id,
+      tag,
+      name: run.name || primary.name,
+      publishedAt: run.updated_at || run.created_at || "",
+      runUrl: run.html_url || buildPluginLinks(plugin).actionsUrl,
+      branchUrl: buildPluginLinks(plugin).testBranchUrl,
+      commitSha: String(run.head_sha || "").slice(0, 7),
+      commitMessage: (run.head_commit && run.head_commit.message ? String(run.head_commit.message).split(/\r?\n/)[0] : ""),
+      artifactName: filename,
+      size: Number(primary.size_in_bytes) || 0,
+      proxyAvailable: hasToken,
+      proxyUrl: hasToken ? buildArtifactDownloadPath(plugin.id, primary.id, filename) : null
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchPluginReleases(plugin, env, fetchImpl = fetch) {
+  const headers = githubHeaders(env);
 
   try {
     const res = await fetchImpl(
-      `https://api.github.com/repos/${plugin.repo}/releases?per_page=8`,
+      `https://api.github.com/repos/${plugin.repo}/releases?per_page=20`,
       { headers }
     );
     if (!res.ok) {
@@ -43,30 +139,91 @@ async function fetchPluginReleases(plugin, env, fetchImpl = fetch) {
       return buildFallbackPluginData(plugin);
     }
 
-    const releases = rawList
+    const normalized = rawList
       .filter((r) => r && !r.draft && (r.tag_name || r.tag))
       .map((r) => normalizeRelease(plugin, r))
       .filter((r) => r.assets.length > 0);
 
-    if (releases.length === 0) {
+    if (normalized.length === 0) {
       return buildFallbackPluginData(plugin);
     }
 
-    const latestStable = releases.find((r) => !r.prerelease) || releases[0];
+    let { sorted, latestTest, latestStable } = selectChannelReleases(normalized);
+
+    // If all top 20 releases are prereleases (e.g. active test stream on DYe), fetch /releases/latest for the stable channel.
+    if (!sorted.some((r) => r.channel === "stable")) {
+      try {
+        const stableRes = await fetchImpl(
+          `https://api.github.com/repos/${plugin.repo}/releases/latest`,
+          { headers }
+        );
+        if (stableRes.ok) {
+          const rawStable = await stableRes.json();
+          const stableNorm = normalizeRelease(plugin, rawStable);
+          if (stableNorm.assets.length > 0 && !sorted.some((r) => r.tag === stableNorm.tag)) {
+            sorted.push(stableNorm);
+            latestStable = stableNorm;
+          }
+        }
+      } catch {
+        // Keep latestTest as fallback if no stable release exists.
+      }
+    }
+
+    const testBuild = await fetchLatestTestActionBuild(plugin, latestTest, env, fetchImpl);
+
+    const releases = [...sorted];
+    let effectiveLatestTest = latestTest;
+
+    // If a newer test-branch CI artifact is directly proxyable, surface it as a synthetic release entry at the top of the test stream.
+    if (testBuild && testBuild.proxyAvailable && testBuild.proxyUrl) {
+      const ciRelease = {
+        tag: testBuild.tag,
+        name: `${plugin.name} ${testBuild.tag.replace(/-test$/i, "")} (test CI)`,
+        publishedAt: testBuild.publishedAt,
+        prerelease: true,
+        channel: "test",
+        sourceType: "actions",
+        htmlUrl: testBuild.runUrl,
+        body: testBuild.commitMessage
+          ? `来自 ${plugin.testBranch || "test"} 分支最新 Actions 构建（commit ${testBuild.commitSha}）：\n${testBuild.commitMessage}\n\n注：GitHub Actions 产物为 .zip 压缩包，解压后即可获得内部 .dylib。`
+          : `来自 ${plugin.testBranch || "test"} 分支最新 Actions 构建（commit ${testBuild.commitSha}），解压 .zip 后即可获得内部 .dylib。`,
+        assets: [
+          {
+            name: testBuild.artifactName,
+            size: testBuild.size,
+            kind: "archive",
+            label: "Test CI 产物 .zip",
+            env: "解压获取 .dylib",
+            priority: 1,
+            proxyUrl: testBuild.proxyUrl,
+            githubUrl: testBuild.runUrl
+          }
+        ]
+      };
+      releases.unshift(ciRelease);
+      effectiveLatestTest = ciRelease;
+    }
+
+    const links = buildPluginLinks(plugin);
 
     return {
       id: plugin.id,
       code: plugin.code,
       name: plugin.name,
       repo: plugin.repo,
-      repoUrl: `https://github.com/${plugin.repo}`,
+      testBranch: plugin.testBranch || "test",
+      ...links,
       hostApp: plugin.hostApp,
       hostCompat: plugin.hostCompat,
-      swatch: plugin.swatch,
+      accent: plugin.accent,
       summary: plugin.summary,
       highlights: plugin.highlights,
       source: "github",
-      latest: latestStable,
+      latest: effectiveLatestTest,
+      latestTest: effectiveLatestTest,
+      latestStable,
+      testBuild,
       releases
     };
   } catch {
@@ -78,7 +235,7 @@ export async function handleReleasesApi(request, env, ctx, fetchImpl = fetch) {
   const url = new URL(request.url);
   const bypassCache = url.searchParams.get("refresh") === "1";
   const cache = typeof caches !== "undefined" ? caches.default : null;
-  const cacheKey = new Request(`${url.origin}/api/releases`, { method: "GET" });
+  const cacheKey = new Request(`${url.origin}/api/releases?v=2`, { method: "GET" });
 
   if (cache && !bypassCache) {
     const cached = await cache.match(cacheKey);
@@ -92,6 +249,7 @@ export async function handleReleasesApi(request, env, ctx, fetchImpl = fetch) {
   const payload = {
     site: SITE,
     syncedAt: new Date().toISOString(),
+    hasArtifactProxyToken: Boolean(env && env.GITHUB_TOKEN),
     plugins
   };
 
@@ -141,7 +299,7 @@ export async function handleDownloadProxy(request, env, fetchImpl = fetch) {
 
   const upstreamUrl = `https://github.com/${plugin.repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(filename)}`;
   const upstreamHeaders = {
-    "user-agent": "Naloia-Release-Hub/1.0"
+    "user-agent": "Naloia-Release-Hub/2.0"
   };
   if (env && env.GITHUB_TOKEN) {
     upstreamHeaders.authorization = `Bearer ${env.GITHUB_TOKEN}`;
@@ -176,6 +334,78 @@ export async function handleDownloadProxy(request, env, fetchImpl = fetch) {
   });
 }
 
+export async function handleArtifactDownloadProxy(request, env, fetchImpl = fetch) {
+  const url = new URL(request.url);
+  const parts = url.pathname.split("/").filter(Boolean);
+  if (parts.length !== 4 || parts[0] !== "download-artifact") {
+    return jsonResponse({ error: "Invalid artifact download path" }, 400);
+  }
+
+  let pluginId;
+  let artifactId;
+  let filename;
+  try {
+    pluginId = decodeURIComponent(parts[1]);
+    artifactId = decodeURIComponent(parts[2]);
+    filename = decodeURIComponent(parts[3]);
+  } catch {
+    return jsonResponse({ error: "Malformed URL encoding" }, 400);
+  }
+
+  const plugin = PLUGINS.find((p) => p.id === pluginId);
+  if (!plugin) {
+    return jsonResponse({ error: "Unknown plugin" }, 404);
+  }
+
+  if (
+    !NUMERIC_ID_RE.test(artifactId) ||
+    !SAFE_SEGMENT_RE.test(filename) ||
+    filename.includes("..") ||
+    !filename.toLowerCase().endsWith(".zip")
+  ) {
+    return jsonResponse({ error: "Invalid artifact request" }, 400);
+  }
+
+  if (!env || !env.GITHUB_TOKEN) {
+    return jsonResponse(
+      {
+        error: "GITHUB_TOKEN secret is required to proxy GitHub Actions artifacts",
+        actionsUrl: buildPluginLinks(plugin).actionsUrl
+      },
+      503
+    );
+  }
+
+  const upstreamUrl = `https://api.github.com/repos/${plugin.repo}/actions/artifacts/${artifactId}/zip`;
+  const upstream = await fetchImpl(upstreamUrl, {
+    method: request.method === "HEAD" ? "HEAD" : "GET",
+    headers: githubHeaders(env),
+    redirect: "follow"
+  });
+
+  if (!upstream.ok) {
+    return jsonResponse(
+      { error: "Upstream Actions artifact not available", status: upstream.status },
+      upstream.status === 404 ? 404 : 502
+    );
+  }
+
+  const headers = new Headers();
+  headers.set("content-type", "application/zip");
+  const contentLength = upstream.headers.get("content-length");
+  if (contentLength) {
+    headers.set("content-length", contentLength);
+  }
+  headers.set("content-disposition", `attachment; filename="${filename}"`);
+  headers.set("cache-control", "public, max-age=3600");
+  headers.set("x-content-type-options", "nosniff");
+
+  return new Response(request.method === "HEAD" ? null : upstream.body, {
+    status: 200,
+    headers
+  });
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -192,6 +422,13 @@ export default {
         return jsonResponse({ error: "Method not allowed" }, 405);
       }
       return handleDownloadProxy(request, env);
+    }
+
+    if (url.pathname.startsWith("/download-artifact/")) {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return jsonResponse({ error: "Method not allowed" }, 405);
+      }
+      return handleArtifactDownloadProxy(request, env);
     }
 
     if (env && env.ASSETS) {

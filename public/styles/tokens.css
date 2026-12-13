@@ -1,23 +1,225 @@
 :root {
   color-scheme: light;
-  --space-3xs: 2px; --space-2xs: 4px; --space-xs: 8px; --space-sm: 12px; --space-md: 16px; --space-lg: 24px; --space-xl: 40px; --space-2xl: 64px; --space-3xl: 96px; --space-4xl: 144px;
-  --text-xs: 0.8125rem; --text-sm: 0.875rem; --text-md: 1rem; --text-lg: 1.25rem; --text-xl: 1.5625rem; --text-2xl: 1.953rem; --text-3xl: 2.441rem;
-  --text-display-s: clamp(2.25rem, 4vw + 0.5rem, 3.75rem); --text-display: clamp(2.5rem, 4.4vw + 0.8rem, 4.5rem);
-  --text-section: clamp(1.75rem, 2.2vw + 0.9rem, 3rem); --text-title: clamp(1.25rem, 0.75vw + 0.875rem, 1.5rem); --text-lead: clamp(1.0625rem, 0.35vw + 0.95rem, 1.25rem);
-  --ease-out: cubic-bezier(0.16, 1, 0.3, 1); --ease-in: cubic-bezier(0.7, 0, 0.84, 0); --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
-  --dur-micro: 120ms; --dur-short: 220ms; --dur-long: 420ms;
-  --color-error: oklch(52% 0.19 27); --color-success: oklch(50% 0.12 150);
-  --container: 1360px; --gutter: 48px; --gap-columns: 32px; --section-gap-s: 88px; --section-gap: 112px; --section-gap-l: 136px;
-  --z-base: 1; --z-raised: 10; --z-dropdown: 100; --z-sticky: 200; --z-sticky-nav: 300; --z-modal: 400; --z-toast: 500; --z-tooltip: 600;
-  --color-paper: oklch(95.5% 0.006 250); --color-paper-2: oklch(91% 0.009 250); --color-paper-3: oklch(99.5% 0.005 250);
-  --color-ink: oklch(16% 0.014 262); --color-ink-2: oklch(24% 0.014 262); --color-muted: oklch(45% 0.016 260); --color-ink-muted: oklch(72% 0.012 255);
-  --color-rule: oklch(80% 0.011 250); --color-ink-rule: oklch(34% 0.014 262);
-  --color-accent: oklch(51% 0.22 264); --color-accent-hover: oklch(44% 0.22 264); --color-accent-2: oklch(81% 0.16 82); --color-accent-ink: oklch(99.5% 0.003 250); --color-focus: oklch(51% 0.22 264);
-  --line-fanqie: oklch(62% 0.19 32); --line-honggo: oklch(58% 0.19 18); --line-dye: oklch(68% 0.14 205); --line-wechat: oklch(64% 0.16 148);
-  --font-display: "Chivo Mono", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", ui-monospace, monospace;
-  --font-body: var(--font-display);
-  --font-outlier: var(--font-body);
-  --radius-card: 0; --radius-pill: 999px; --rule-hair: 1px; --rule-bar: 2px;
-  --shadow-card: 0 24px 40px -24px oklch(8% 0.01 260 / 0.6);
-  --tracking-display: -0.03em; --display-weight: 800;
+
+  /* 1. Typography (SF Pro + PingFang SC for UI; SF Mono strictly for machine values) */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
+    "PingFang SC", "Hiragino Sans GB", "Inter", "Microsoft YaHei", sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display",
+    "PingFang SC", "Hiragino Sans GB", "Inter", "Microsoft YaHei", sans-serif;
+  --font-mono: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace;
+
+  --text-2xs: 0.6875rem;
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-md: 0.9375rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.375rem;
+  --text-2xl: 1.625rem;
+  --text-hero: clamp(2rem, 3.2vw + 0.85rem, 2.875rem);
+
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+
+  --leading-tight: 1.14;
+  --leading-snug: 1.35;
+  --leading-normal: 1.55;
+  --tracking-display: -0.028em;
+  --tracking-tight: -0.014em;
+
+  /* 2. Spacing (4px base grid) */
+  --space-0-5: 2px;
+  --space-1: 4px;
+  --space-1-5: 6px;
+  --space-2: 8px;
+  --space-2-5: 10px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+
+  /* 3. Radii (Concentric system: outer - inset = inner) */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-control: 12px;
+  --radius-lg: 14px;
+  --radius-xl: 16px;
+  --radius-2xl: 20px;
+  --radius-pill: 9999px;
+
+  /* 4. Surfaces & Layers (Light — Apple Porcelain) */
+  --bg-canvas: #f5f5f7;
+  --bg-canvas-glow: radial-gradient(80% 50% at 50% 0%, rgba(0, 113, 227, 0.055) 0%, rgba(245, 245, 247, 0) 70%);
+  --bg-surface: #ffffff;
+  --bg-frame: rgba(0, 0, 0, 0.032);
+  --bg-layer-1: #ffffff;
+  --bg-layer-1-hover: #fafafa;
+  --bg-layer-2: rgba(0, 0, 0, 0.04);
+  --bg-layer-2-hover: rgba(0, 0, 0, 0.07);
+  --bg-layer-active: rgba(0, 0, 0, 0.1);
+  --bg-glass: rgba(245, 245, 247, 0.78);
+  --bg-popover: #ffffff;
+  --bg-segment-active: #ffffff;
+  --bg-backdrop: rgba(15, 23, 42, 0.34);
+  --bg-toast: rgba(29, 29, 31, 0.94);
+  --fg-toast: #f5f5f7;
+
+  /* 5. Borders (Alpha hairlines) */
+  --border-subtle: rgba(0, 0, 0, 0.055);
+  --border-default: rgba(0, 0, 0, 0.085);
+  --border-strong: rgba(0, 0, 0, 0.16);
+  --border-glass: rgba(255, 255, 255, 0.72);
+
+  /* 6. Text Hierarchy (4 tiers) */
+  --fg-primary: #1d1d1f;
+  --fg-secondary: #515154;
+  --fg-tertiary: #6e6e73;
+  --fg-quaternary: #86868b;
+  --fg-on-accent: #ffffff;
+
+  /* 7. Accent & Semantic States */
+  --accent: #0071e3;
+  --accent-hover: #0066cc;
+  --accent-soft: rgba(0, 113, 227, 0.09);
+  --accent-border: rgba(0, 113, 227, 0.22);
+  --ring-focus: rgba(0, 113, 227, 0.34);
+
+  --status-success: #15803d;
+  --status-success-soft: rgba(22, 163, 74, 0.1);
+  --status-success-border: rgba(22, 163, 74, 0.2);
+
+  --status-warning: #b45309;
+  --status-warning-soft: rgba(245, 158, 11, 0.13);
+  --status-warning-border: rgba(245, 158, 11, 0.26);
+
+  --status-danger: #b91c1c;
+  --status-danger-soft: rgba(220, 38, 38, 0.1);
+
+  /* 8. Plugin App Icon Tints */
+  --app-fanqiex: #f97316;
+  --app-fanqiex-bg: linear-gradient(155deg, rgba(249, 115, 22, 0.16), rgba(234, 88, 12, 0.06));
+  --app-fanqiex-border: rgba(249, 115, 22, 0.26);
+
+  --app-honggo: #e11d48;
+  --app-honggo-bg: linear-gradient(155deg, rgba(225, 29, 72, 0.16), rgba(190, 18, 60, 0.06));
+  --app-honggo-border: rgba(225, 29, 72, 0.25);
+
+  --app-dye: #0284c7;
+  --app-dye-bg: linear-gradient(155deg, rgba(6, 182, 212, 0.16), rgba(2, 132, 199, 0.06));
+  --app-dye-border: rgba(2, 132, 199, 0.25);
+
+  --app-wechat: #059669;
+  --app-wechat-bg: linear-gradient(155deg, rgba(16, 185, 129, 0.16), rgba(5, 150, 105, 0.06));
+  --app-wechat-border: rgba(5, 150, 105, 0.25);
+
+  /* 9. Shadows & Glass Filters (coss UI + Twenty) */
+  --shadow-btn-primary: 0 1px 2px rgba(0, 113, 227, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+  --shadow-btn-primary-active: inset 0 1px 2px rgba(0, 0, 0, 0.18);
+  --shadow-btn-outline: 0 1px 2px rgba(0, 0, 0, 0.045), inset 0 -1px 0 rgba(0, 0, 0, 0.04);
+  --shadow-segment: 0 1px 3px rgba(0, 0, 0, 0.08), 0 0 0 1px rgba(0, 0, 0, 0.04);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 24px -14px rgba(0, 0, 0, 0.08);
+  --shadow-card-hover: 0 2px 4px rgba(0, 0, 0, 0.05), 0 12px 28px -12px rgba(0, 0, 0, 0.11);
+  --shadow-popover: 0 4px 16px -4px rgba(0, 0, 0, 0.1), 0 20px 48px -12px rgba(0, 0, 0, 0.16);
+  --blur-glass: blur(20px) saturate(180%);
+  --blur-backdrop: blur(8px);
+
+  /* 10. Motion */
+  --dur-instant: 90ms;
+  --dur-fast: 150ms;
+  --dur-normal: 220ms;
+  --dur-sheet: 280ms;
+  --ease-apple: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* 11. Layout & Z-index */
+  --container-max: 1120px;
+  --gutter: 24px;
+  --header-height: 56px;
+  --z-sticky: 20;
+  --z-dropdown: 40;
+  --z-backdrop: 50;
+  --z-overlay: 60;
+  --z-toast: 80;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-canvas: #0a0b0e;
+  --bg-canvas-glow: radial-gradient(75% 48% at 50% 0%, rgba(59, 158, 255, 0.09) 0%, rgba(10, 11, 14, 0) 70%);
+  --bg-surface: #14161a;
+  --bg-frame: rgba(255, 255, 255, 0.036);
+  --bg-layer-1: #14161a;
+  --bg-layer-1-hover: #1a1d23;
+  --bg-layer-2: rgba(255, 255, 255, 0.06);
+  --bg-layer-2-hover: rgba(255, 255, 255, 0.1);
+  --bg-layer-active: rgba(255, 255, 255, 0.15);
+  --bg-glass: rgba(10, 11, 14, 0.78);
+  --bg-popover: #14161b;
+  --bg-segment-active: #232730;
+  --bg-backdrop: rgba(0, 0, 0, 0.68);
+  --bg-toast: rgba(245, 245, 247, 0.95);
+  --fg-toast: #111215;
+
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-default: rgba(255, 255, 255, 0.1);
+  --border-strong: rgba(255, 255, 255, 0.18);
+  --border-glass: rgba(255, 255, 255, 0.12);
+
+  --fg-primary: #f5f5f7;
+  --fg-secondary: #c7c7cc;
+  --fg-tertiary: #8e8e93;
+  --fg-quaternary: #636366;
+
+  --accent: #3b9eff;
+  --accent-hover: #57acff;
+  --accent-soft: rgba(59, 158, 255, 0.14);
+  --accent-border: rgba(59, 158, 255, 0.28);
+  --ring-focus: rgba(59, 158, 255, 0.44);
+
+  --status-success: #4ade80;
+  --status-success-soft: rgba(74, 222, 128, 0.14);
+  --status-success-border: rgba(74, 222, 128, 0.26);
+
+  --status-warning: #fbbf24;
+  --status-warning-soft: rgba(251, 191, 36, 0.14);
+  --status-warning-border: rgba(251, 191, 36, 0.28);
+
+  --status-danger: #f87171;
+  --status-danger-soft: rgba(248, 113, 113, 0.14);
+
+  --app-fanqiex: #fb923c;
+  --app-fanqiex-bg: linear-gradient(155deg, rgba(251, 146, 60, 0.2), rgba(234, 88, 12, 0.07));
+  --app-fanqiex-border: rgba(251, 146, 60, 0.3);
+
+  --app-honggo: #fb7185;
+  --app-honggo-bg: linear-gradient(155deg, rgba(251, 113, 133, 0.2), rgba(225, 29, 72, 0.07));
+  --app-honggo-border: rgba(251, 113, 133, 0.3);
+
+  --app-dye: #38bdf8;
+  --app-dye-bg: linear-gradient(155deg, rgba(56, 189, 248, 0.2), rgba(2, 132, 199, 0.07));
+  --app-dye-border: rgba(56, 189, 248, 0.3);
+
+  --app-wechat: #34d399;
+  --app-wechat-bg: linear-gradient(155deg, rgba(52, 211, 153, 0.2), rgba(5, 150, 105, 0.07));
+  --app-wechat-border: rgba(52, 211, 153, 0.3);
+
+  --shadow-btn-primary: 0 1px 2px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.26);
+  --shadow-btn-primary-active: inset 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-btn-outline: 0 1px 2px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --shadow-segment: 0 1px 3px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.11), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --shadow-card-hover: 0 4px 16px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  --shadow-popover: 0 16px 48px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+@media (max-width: 640px) {
+  :root {
+    --gutter: 16px;
+  }
 }
