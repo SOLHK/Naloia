@@ -34,6 +34,8 @@
           <span>Naloia</span>
         </a>
 
+        <span class="topbar__sep" aria-hidden="true"></span>
+
         <nav class="topbar__nav" aria-label="主导航">
           <a class="topbar__link" href="#plugins">插件下载</a>
           <button class="topbar__link topbar__link--btn" type="button" id="nav-feedback-btn">
@@ -41,7 +43,7 @@
             <span class="nav-badge" id="nav-feedback-badge" hidden></span>
           </button>
           <a class="topbar__link" href="#install">安装说明</a>
-          <a class="topbar__link" href="#community">频道与群</a>
+          <a class="topbar__link" href="#community">社群</a>
         </nav>
 
         <div class="topbar__actions">
@@ -55,8 +57,23 @@
               <circle cx="11" cy="11" r="7" />
               <path d="m20 20-3.5-3.5" />
             </svg>
-            <span class="cmd-trigger__text">搜索插件</span>
+            <span class="cmd-trigger__text">搜索</span>
             <kbd class="kbd">⌘K</kbd>
+          </button>
+
+          <button
+            class="btn btn--sm btn--soft user-nav-btn"
+            type="button"
+            id="topbar-user-btn"
+            aria-label="用户登录以追踪反馈进度"
+            title="登录后可追踪自己提交的 Bug 与需求处理进度"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="8" r="4" />
+              <path d="M4 20a8 8 0 0 1 16 0" />
+            </svg>
+            <span id="topbar-user-label">账号登录</span>
+            <span class="nav-badge nav-badge--alert" id="topbar-unread-badge" hidden></span>
           </button>
 
           <button
@@ -75,16 +92,6 @@
             </svg>
           </button>
 
-          <button
-            class="btn btn--sm btn--soft user-nav-btn"
-            type="button"
-            id="topbar-user-btn"
-            aria-label="用户登录以追踪反馈进度"
-          >
-            <span id="topbar-user-label">登录追踪进度</span>
-            <span class="nav-badge nav-badge--alert" id="topbar-unread-badge" hidden></span>
-          </button>
-
           <a
             class="btn btn--primary btn--sm"
             href="https://t.me/Naloiafeed"
@@ -99,84 +106,130 @@
 
     <main id="top">
       <section class="hero" aria-labelledby="hero-title">
-        <div class="container hero__inner">
-          <div class="hero__status-pill" id="hero-sync-pill">
-            <strong>Test 通道</strong>
-            <span>实时对接 GitHub 最新构建</span>
-          </div>
-
-          <h1 class="hero__title" id="hero-title">
-            为 iOS 打造的液态玻璃插件
-          </h1>
-
-          <p class="hero__subtitle">
-            收录 FanqieX、Honggo、Dye 与 WeChatStyle。默认优先同步各仓库
-            <span class="mono">test</span> 分支最新测试构建，同时保留正式版与历史版本高速直链下载。
-          </p>
-
-          <div class="hero__bar">
-            <div class="segmented" role="group" aria-label="选择版本通道" id="channel-segmented">
-              <div class="segmented__indicator" id="channel-indicator" aria-hidden="true"></div>
-              <button
-                class="segmented__btn"
-                type="button"
-                data-channel="test"
-                aria-pressed="true"
-              >
-                <span>Test 最新版</span>
-                <span class="segmented__count">推荐</span>
-              </button>
-              <button
-                class="segmented__btn"
-                type="button"
-                data-channel="stable"
-                aria-pressed="false"
-              >
-                <span>正式版</span>
-              </button>
+        <div class="container hero__grid">
+          <div class="hero__main">
+            <div class="hero__status-pill" id="hero-sync-pill">
+              <strong>Test 通道</strong>
+              <span>实时对接 GitHub 最新构建</span>
             </div>
 
-            <div class="hero__community-links">
-              <a
-                class="btn btn--sm"
-                href="https://t.me/Naloiafeed"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                Telegram 频道
-                <span class="btn__meta">@Naloiafeed</span>
-              </a>
-              <a
-                class="btn btn--sm"
-                href="https://t.me/naloiachat"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                交流群
-                <span class="btn__meta">@naloiachat</span>
-              </a>
+            <h1 class="hero__title" id="hero-title">
+              为 iOS 打造的液态玻璃插件
+            </h1>
+
+            <p class="hero__subtitle">
+              收录 FanqieX、Honggo、Dye 与 WeChatStyle。默认优先同步各仓库
+              <span class="mono">test</span> 分支最新测试构建，同时保留正式版与历史版本高速直链下载。
+            </p>
+
+            <div class="hero__controls">
+              <div class="segmented" role="group" aria-label="选择版本通道" id="channel-segmented">
+                <div class="segmented__indicator" id="channel-indicator" aria-hidden="true"></div>
+                <button
+                  class="segmented__btn"
+                  type="button"
+                  data-channel="test"
+                  aria-pressed="true"
+                >
+                  <span>Test 最新版</span>
+                  <span class="segmented__count">推荐</span>
+                </button>
+                <button
+                  class="segmented__btn"
+                  type="button"
+                  data-channel="stable"
+                  aria-pressed="false"
+                >
+                  <span>正式版</span>
+                </button>
+              </div>
+
+              <div class="hero__quick-links" aria-label="Telegram 社群">
+                <a
+                  class="hero__channel-link"
+                  href="https://t.me/Naloiafeed"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="m22 2-7 20-4-9-9-4Z" />
+                    <path d="M22 2 11 13" />
+                  </svg>
+                  <span>频道</span>
+                  <span class="mono">@Naloiafeed</span>
+                </a>
+                <a
+                  class="hero__channel-link"
+                  href="https://t.me/naloiachat"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <span>交流群</span>
+                  <span class="mono">@naloiachat</span>
+                </a>
+              </div>
             </div>
           </div>
 
-          <div class="hero__feedback-bar" aria-label="反馈与功能需求入口">
-            <span class="hero__feedback-label">问题反馈与建议</span>
-            <div class="hero__feedback-actions">
-              <button class="btn btn--primary btn--sm" type="button" id="hero-open-bug-btn">
-                提交 Bug
-              </button>
-              <button class="btn btn--sm" type="button" id="hero-open-feature-btn">
-                功能需求
-              </button>
-              <button class="btn btn--sm btn--soft" type="button" id="hero-open-board-btn">
-                <span id="hero-board-btn-label">反馈看板</span>
-                <span class="btn__meta" id="hero-board-count"></span>
-              </button>
-              <button class="btn btn--sm" type="button" id="hero-my-feedback-btn">
-                <span id="hero-my-btn-label">我的反馈进度</span>
-                <span class="nav-badge nav-badge--alert" id="hero-my-unread-badge" hidden></span>
-              </button>
+          <aside class="hero__aside" aria-label="反馈与进度中心">
+            <div class="frame hero-feedback-card">
+              <div class="frame__panel">
+                <div class="hero-feedback-card__head">
+                  <div class="hero-feedback-card__icon" aria-hidden="true">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                    </svg>
+                  </div>
+                  <div>
+                    <h2 class="hero-feedback-card__title">反馈与需求中心</h2>
+                    <p class="hero-feedback-card__sub">免登录提交 Bug · 登录后追踪修复与采纳进度</p>
+                  </div>
+                </div>
+
+                <div class="hero-feedback-card__primary">
+                  <button class="btn btn--primary" type="button" id="hero-open-bug-btn">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="m8 2 1.88 1.88" />
+                      <path d="M14.12 3.88 16 2" />
+                      <path d="M9 7.13v-1a3.003 3.003 0 1 1 6 0v1" />
+                      <path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6" />
+                      <path d="M12 20v-9" />
+                      <path d="M6.53 9C4.6 8.8 3 7.1 3 5" />
+                      <path d="M6 13H2" />
+                      <path d="M3 21c0-2.1 1.7-3.9 3.8-4" />
+                      <path d="M20.97 5c0 2.1-1.6 3.8-3.5 4" />
+                      <path d="M22 13h-4" />
+                      <path d="M17.2 17c2.1.1 3.8 1.9 3.8 4" />
+                    </svg>
+                    <span>提交 Bug</span>
+                  </button>
+                  <button class="btn" type="button" id="hero-open-feature-btn">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5" />
+                      <path d="M9 18h6" />
+                      <path d="M10 22h4" />
+                    </svg>
+                    <span>功能需求</span>
+                  </button>
+                </div>
+
+                <div class="hero-feedback-card__secondary">
+                  <button class="btn btn--sm btn--soft" type="button" id="hero-open-board-btn">
+                    <span id="hero-board-btn-label">反馈看板</span>
+                    <span class="btn__meta" id="hero-board-count"></span>
+                  </button>
+                  <button class="btn btn--sm btn--soft" type="button" id="hero-my-feedback-btn">
+                    <span id="hero-my-btn-label">我的进度</span>
+                    <span class="nav-badge nav-badge--alert" id="hero-my-unread-badge" hidden></span>
+                  </button>
+                </div>
+              </div>
+              <div class="frame__footer">
+                <span>支持截图、录屏视频与崩溃日志</span>
+                <span>实时状态追踪</span>
+              </div>
             </div>
-          </div>
+          </aside>
         </div>
       </section>
 
@@ -568,7 +621,7 @@
               <span class="admin-mode-badge" id="admin-mode-badge" hidden>开发者后台模式</span>
             </div>
             <p class="board-modal__desc" id="feedback-board-desc">
-              免登录提交插件 Bug（支持截图、录屏视频与日志文件）或新功能建议，开发者审核后公开开发进度。
+              免登录提交 Bug（支持截图/视频/日志），登录后追踪开发进度。
             </p>
           </div>
           <div class="board-modal__actions">

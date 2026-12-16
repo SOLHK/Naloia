@@ -1209,7 +1209,7 @@ function updateUserAccountUI() {
   const topbarLabel = document.getElementById("topbar-user-label");
   const topbarUnread = document.getElementById("topbar-unread-badge");
   if (topbarLabel) {
-    topbarLabel.textContent = user ? `@${user.displayName || user.username}` : "登录追踪进度";
+    topbarLabel.textContent = user ? `@${user.displayName || user.username}` : "账号登录";
   }
   if (topbarUnread) {
     topbarUnread.textContent = unread > 99 ? "99+" : String(unread);
@@ -1219,7 +1219,7 @@ function updateUserAccountUI() {
   const heroMyLabel = document.getElementById("hero-my-btn-label");
   const heroMyUnread = document.getElementById("hero-my-unread-badge");
   if (heroMyLabel) {
-    heroMyLabel.textContent = user ? `我的进度 (${total})` : "我的反馈进度";
+    heroMyLabel.textContent = user ? `我的进度 (${total})` : "我的进度";
   }
   if (heroMyUnread) {
     heroMyUnread.textContent = unread > 99 ? "99+" : String(unread);
@@ -1275,8 +1275,8 @@ function updateAdminButtonUI() {
   const desc = document.getElementById("feedback-board-desc");
   if (desc) {
     desc.textContent = state.isAdmin
-      ? "当前已登录开发者权限，可直接审核用户反馈、更新开发状态或删除无效记录。"
-      : "免登录提交插件 Bug（支持截图、录屏视频与日志文件）或新功能建议，开发者审核后公开开发进度。";
+      ? "当前已登录开发者权限，可直接审核反馈、更新开发状态或删除记录。"
+      : "免登录提交 Bug（支持截图/视频/日志），登录后追踪开发进度。";
   }
 
   const workbench = document.getElementById("admin-workbench-bar");
