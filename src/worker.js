@@ -9,7 +9,7 @@ import {
   isInstallableAsset,
   isPluginArtifact
 } from "./plugins.js";
-import { handleAdminAuth, handleFeedbackApi } from "./feedback.js";
+import { handleAdminAuth, handleUserAuth, handleFeedbackApi } from "./feedback.js";
 
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9._+-]+$/;
 const NUMERIC_ID_RE = /^[0-9]+$/;
@@ -492,6 +492,10 @@ export default {
 
     if (url.pathname.startsWith("/api/admin/")) {
       return handleAdminAuth(request, env);
+    }
+
+    if (url.pathname.startsWith("/api/auth/")) {
+      return handleUserAuth(request, env);
     }
 
     if (url.pathname === "/api/feedback" || url.pathname.startsWith("/api/feedback/")) {

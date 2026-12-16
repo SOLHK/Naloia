@@ -8,6 +8,10 @@ const MAX_FILE_BYTES = 25 * 1024 * 1024; // 25 MB per file
 const MAX_ATTACHMENTS = 6;
 const ADMIN_COOKIE_NAME = "naloia_admin";
 const ADMIN_SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
+const USER_COOKIE_NAME = "naloia_user";
+const USER_SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
+const USERNAME_RE = /^[a-zA-Z0-9_\u4e00-\u9fa5.-]{2,24}$/;
+const TRACKING_CODE_RE = /^NL-[A-Z0-9]{4,12}$/;
 
 const SAFE_IMAGE_MIMES = new Map([
   ["image/png", "png"],
@@ -32,7 +36,7 @@ const ALLOWED_FILE_EXTS = new Set([
 const FORBIDDEN_EXTS = new Set(["html", "htm", "svg", "js", "mjs", "cjs", "exe", "sh", "bat"]);
 const SAFE_MEDIA_KEY_RE = /^uploads\/\d{4}-\d{2}\/[A-Za-z0-9._-]+$/;
 
-const SCHEMA_STATEMENTS = [
+const TABLE_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS feedback_items (
     id TEXT PRIMARY KEY,
     type TEXT NOT NULL CHECK (type IN ('bug', 'feature')),
@@ -45,11 +49,45 @@ const SCHEMA_STATEMENTS = [
     status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'planned', 'in_progress', 'completed', 'declined')),
     dev_note TEXT NOT NULL DEFAULT '',
     attachments_json TEXT NOT NULL DEFAULT '[]',
+    user_id TEXT NOT NULL DEFAULT '',
+    author_name TEXT NOT NULL DEFAULT '',
+    tracking_code TEXT NOT NULL DEFAULT '',
+    dev_updated_at TEXT NOT NULL DEFAULT '',
+    user_seen_at TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL DEFAULT '',
+    password_hash TEXT NOT NULL,
+    password_salt TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    last_login_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS user_sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`
+];
+
+const FEEDBACK_EXTRA_COLUMNS = [
+  { name: "user_id", ddl: "ALTER TABLE feedback_items ADD COLUMN user_id TEXT NOT NULL DEFAULT ''" },
+  { name: "author_name", ddl: "ALTER TABLE feedback_items ADD COLUMN author_name TEXT NOT NULL DEFAULT ''" },
+  { name: "tracking_code", ddl: "ALTER TABLE feedback_items ADD COLUMN tracking_code TEXT NOT NULL DEFAULT ''" },
+  { name: "dev_updated_at", ddl: "ALTER TABLE feedback_items ADD COLUMN dev_updated_at TEXT NOT NULL DEFAULT ''" },
+  { name: "user_seen_at", ddl: "ALTER TABLE feedback_items ADD COLUMN user_seen_at TEXT NOT NULL DEFAULT ''" }
+];
+
+const INDEX_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_feedback_created_at ON feedback_items(created_at DESC)`,
-  `CREATE INDEX IF NOT EXISTS idx_feedback_type_status ON feedback_items(type, status)`
+  `CREATE INDEX IF NOT EXISTS idx_feedback_type_status ON feedback_items(type, status)`,
+  `CREATE INDEX IF NOT EXISTS idx_feedback_user_id ON feedback_items(user_id, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_feedback_tracking_code ON feedback_items(tracking_code)`,
+  `CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id)`
 ];
 
 const initializedDbs = new WeakSet();
@@ -68,7 +106,27 @@ function jsonResponse(data, status = 200, extraHeaders = {}) {
 async function ensureSchema(db) {
   if (!db) return false;
   if (initializedDbs.has(db)) return true;
-  for (const sql of SCHEMA_STATEMENTS) {
+  for (const sql of TABLE_STATEMENTS) {
+    await db.prepare(sql).run();
+  }
+
+  let existingCols = null;
+  try {
+    const info = await db.prepare("PRAGMA table_info(feedback_items)").all();
+    if (info && Array.isArray(info.results) && info.results.length > 0) {
+      existingCols = new Set(info.results.map((col) => col.name));
+    }
+  } catch {
+    existingCols = null;
+  }
+
+  for (const col of FEEDBACK_EXTRA_COLUMNS) {
+    if (existingCols && existingCols.has(col.name)) continue;
+    if (!existingCols) continue;
+    await db.prepare(col.ddl).run();
+  }
+
+  for (const sql of INDEX_STATEMENTS) {
     await db.prepare(sql).run();
   }
   initializedDbs.add(db);
@@ -139,10 +197,10 @@ export async function isAdminRequest(request, env) {
   );
 }
 
-function buildCookieHeader(request, value, maxAgeSeconds) {
+function buildNamedCookieHeader(request, name, value, maxAgeSeconds) {
   const isHttps = new URL(request.url).protocol === "https:";
   const parts = [
-    `${ADMIN_COOKIE_NAME}=${value}`,
+    `${name}=${value}`,
     "Path=/",
     "HttpOnly",
     "SameSite=Lax",
@@ -150,6 +208,159 @@ function buildCookieHeader(request, value, maxAgeSeconds) {
   ];
   if (isHttps) parts.push("Secure");
   return parts.join("; ");
+}
+
+function buildCookieHeader(request, value, maxAgeSeconds) {
+  return buildNamedCookieHeader(request, ADMIN_COOKIE_NAME, value, maxAgeSeconds);
+}
+
+async function sha256Hex(text) {
+  return bytesToHex(await sha256Bytes(text));
+}
+
+function hexToBytes(hex) {
+  const clean = String(hex || "");
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+async function hashUserPassword(password, saltHex) {
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(String(password || "")),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+  const derived = await crypto.subtle.deriveBits(
+    {
+      name: "PBKDF2",
+      salt: hexToBytes(saltHex),
+      iterations: 100000,
+      hash: "SHA-256"
+    },
+    keyMaterial,
+    256
+  );
+  return bytesToHex(new Uint8Array(derived));
+}
+
+function randomHex(byteCount = 16) {
+  const bytes = new Uint8Array(byteCount);
+  crypto.getRandomValues(bytes);
+  return bytesToHex(bytes);
+}
+
+function generateTrackingCode() {
+  const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  let code = "NL-";
+  for (let i = 0; i < bytes.length; i += 1) {
+    code += alphabet[bytes[i] % alphabet.length];
+  }
+  return code;
+}
+
+function serializePublicUser(userRow) {
+  if (!userRow) return null;
+  return {
+    id: userRow.id,
+    username: userRow.username,
+    displayName: userRow.display_name || userRow.username
+  };
+}
+
+export async function getSessionUser(request, env) {
+  if (!env || !env.DB) return null;
+  const cookies = parseCookies(request);
+  const token = cookies[USER_COOKIE_NAME];
+  if (!token || token.length < 16) return null;
+
+  await ensureSchema(env.DB);
+  const tokenHash = await sha256Hex(token);
+  const session = await env.DB.prepare(
+    "SELECT token_hash, user_id, expires_at FROM user_sessions WHERE token_hash = ?"
+  )
+    .bind(tokenHash)
+    .first();
+
+  if (!session || !session.expires_at || Date.parse(session.expires_at) < Date.now()) {
+    if (session) {
+      await env.DB.prepare("DELETE FROM user_sessions WHERE token_hash = ?").bind(tokenHash).run();
+    }
+    return null;
+  }
+
+  const user = await env.DB.prepare(
+    "SELECT id, username, display_name, created_at FROM users WHERE id = ?"
+  )
+    .bind(session.user_id)
+    .first();
+
+  return serializePublicUser(user);
+}
+
+async function createUserSession(request, env, userId) {
+  const token = randomHex(24);
+  const tokenHash = await sha256Hex(token);
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + USER_SESSION_TTL_SECONDS * 1000).toISOString();
+
+  await env.DB.prepare(
+    "INSERT INTO user_sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)"
+  )
+    .bind(tokenHash, userId, expiresAt, now.toISOString())
+    .run();
+
+  return buildNamedCookieHeader(request, USER_COOKIE_NAME, token, USER_SESSION_TTL_SECONDS);
+}
+
+async function claimTrackingCodesForUser(db, user, rawCodes) {
+  if (!db || !user || !Array.isArray(rawCodes) || rawCodes.length === 0) return 0;
+  const uniqueCodes = Array.from(
+    new Set(
+      rawCodes
+        .map((c) => String(c || "").trim().toUpperCase())
+        .filter((c) => TRACKING_CODE_RE.test(c))
+    )
+  ).slice(0, 20);
+
+  let claimed = 0;
+  const authorName = user.displayName || user.username;
+  for (const code of uniqueCodes) {
+    const existing = await db
+      .prepare("SELECT id, user_id FROM feedback_items WHERE tracking_code = ?")
+      .bind(code)
+      .first();
+    if (existing && !existing.user_id) {
+      await db
+        .prepare("UPDATE feedback_items SET user_id = ?, author_name = ? WHERE id = ?")
+        .bind(user.id, authorName, existing.id)
+        .run();
+      claimed += 1;
+    }
+  }
+  return claimed;
+}
+
+async function getUserFeedbackStats(db, userId) {
+  if (!db || !userId) return { total: 0, unread: 0 };
+  const result = await db
+    .prepare("SELECT id, dev_updated_at, user_seen_at FROM feedback_items WHERE user_id = ?")
+    .bind(userId)
+    .all();
+  const rows = Array.isArray(result && result.results) ? result.results : [];
+  let unread = 0;
+  for (const row of rows) {
+    if (row.dev_updated_at && (!row.user_seen_at || row.dev_updated_at > row.user_seen_at)) {
+      unread += 1;
+    }
+  }
+  return { total: rows.length, unread };
 }
 
 /* ==========================================================================
@@ -214,7 +425,7 @@ export function inspectUploadFile(filename, mimeType, size) {
   };
 }
 
-function serializeFeedbackRow(row) {
+function serializeFeedbackRow(row, currentUserId = "", includeTrackingCode = false) {
   let attachments = [];
   try {
     const parsed = JSON.parse(row.attachments_json || "[]");
@@ -222,7 +433,13 @@ function serializeFeedbackRow(row) {
   } catch {
     attachments = [];
   }
-  return {
+  const isMine = Boolean(currentUserId && row.user_id && row.user_id === currentUserId);
+  const hasUpdate = Boolean(
+    isMine &&
+      row.dev_updated_at &&
+      (!row.user_seen_at || row.dev_updated_at > row.user_seen_at)
+  );
+  const item = {
     id: row.id,
     type: row.type,
     pluginId: row.plugin_id,
@@ -233,6 +450,10 @@ function serializeFeedbackRow(row) {
     contact: row.contact || "",
     status: row.status,
     devNote: row.dev_note || "",
+    authorName: row.author_name || (row.user_id ? "注册用户" : "匿名用户"),
+    isMine,
+    hasUpdate,
+    devUpdatedAt: row.dev_updated_at || "",
     attachments: attachments.map((a) => ({
       ...a,
       url: `/api/feedback/media/${a.key}`
@@ -240,6 +461,10 @@ function serializeFeedbackRow(row) {
     createdAt: row.created_at,
     updatedAt: row.updated_at
   };
+  if (includeTrackingCode || isMine) {
+    item.trackingCode = row.tracking_code || "";
+  }
+  return item;
 }
 
 function randomId(prefix) {
@@ -305,6 +530,153 @@ export async function handleAdminAuth(request, env) {
       { ok: true, isAdmin: false },
       200,
       { "set-cookie": buildCookieHeader(request, "", 0) }
+    );
+  }
+
+  return jsonResponse({ error: "Not Found" }, 404);
+}
+
+export async function handleUserAuth(request, env) {
+  const url = new URL(request.url);
+  const dbConfigured = Boolean(env && env.DB);
+
+  if (url.pathname === "/api/auth/me") {
+    if (request.method !== "GET") return jsonResponse({ error: "Method not allowed" }, 405);
+    if (!dbConfigured) return jsonResponse({ user: null, myStats: { total: 0, unread: 0 } });
+    const user = await getSessionUser(request, env);
+    const myStats = user ? await getUserFeedbackStats(env.DB, user.id) : { total: 0, unread: 0 };
+    return jsonResponse({ user, myStats });
+  }
+
+  if (url.pathname === "/api/auth/register") {
+    if (request.method !== "POST") return jsonResponse({ error: "Method not allowed" }, 405);
+    if (!dbConfigured) {
+      return jsonResponse({ error: "尚未绑定 D1 数据库（DB），暂无法注册账号" }, 503);
+    }
+
+    await ensureSchema(env.DB);
+
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ error: "请求格式错误" }, 400);
+    }
+
+    const rawUsername = String(body.username || "").trim();
+    const normalizedUsername = rawUsername.toLowerCase();
+    const displayName = String(body.displayName || rawUsername).trim().slice(0, 24) || rawUsername;
+    const password = typeof body.password === "string" ? body.password : "";
+
+    if (!USERNAME_RE.test(rawUsername)) {
+      return jsonResponse({ error: "用户名需为 2-24 位字母、数字、中文、下划线或点号" }, 400);
+    }
+    if (password.length < 6 || password.length > 128) {
+      return jsonResponse({ error: "密码长度需在 6 至 128 位之间" }, 400);
+    }
+
+    const existing = await env.DB.prepare("SELECT id FROM users WHERE username = ?")
+      .bind(normalizedUsername)
+      .first();
+    if (existing) {
+      return jsonResponse({ error: "该用户名已被注册，请直接登录或更换用户名" }, 409);
+    }
+
+    const userId = randomId("usr");
+    const salt = randomHex(16);
+    const passwordHash = await hashUserPassword(password, salt);
+    const now = new Date().toISOString();
+
+    await env.DB.prepare(
+      "INSERT INTO users (id, username, display_name, password_hash, password_salt, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+    )
+      .bind(userId, normalizedUsername, displayName, passwordHash, salt, now, now)
+      .run();
+
+    const user = { id: userId, username: normalizedUsername, displayName };
+    const claimedCount = await claimTrackingCodesForUser(env.DB, user, body.claimTrackingCodes);
+    const cookie = await createUserSession(request, env, userId);
+    const myStats = await getUserFeedbackStats(env.DB, userId);
+
+    return jsonResponse(
+      { ok: true, user, claimedCount, myStats },
+      201,
+      { "set-cookie": cookie }
+    );
+  }
+
+  if (url.pathname === "/api/auth/login") {
+    if (request.method !== "POST") return jsonResponse({ error: "Method not allowed" }, 405);
+    if (!dbConfigured) {
+      return jsonResponse({ error: "尚未绑定 D1 数据库（DB），暂无法登录" }, 503);
+    }
+
+    await ensureSchema(env.DB);
+
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ error: "请求格式错误" }, 400);
+    }
+
+    const normalizedUsername = String(body.username || "").trim().toLowerCase();
+    const password = typeof body.password === "string" ? body.password : "";
+
+    if (!normalizedUsername || !password) {
+      return jsonResponse({ error: "请输入用户名和密码" }, 400);
+    }
+
+    const userRow = await env.DB.prepare("SELECT * FROM users WHERE username = ?")
+      .bind(normalizedUsername)
+      .first();
+    if (!userRow) {
+      return jsonResponse({ error: "用户名或密码错误" }, 401);
+    }
+
+    const computedHash = await hashUserPassword(password, userRow.password_salt);
+    const match = timingSafeEqualBytes(
+      new TextEncoder().encode(computedHash),
+      new TextEncoder().encode(userRow.password_hash)
+    );
+    if (!match) {
+      return jsonResponse({ error: "用户名或密码错误" }, 401);
+    }
+
+    const now = new Date().toISOString();
+    await env.DB.prepare("UPDATE users SET last_login_at = ? WHERE id = ?")
+      .bind(now, userRow.id)
+      .run();
+
+    const user = serializePublicUser(userRow);
+    const claimedCount = await claimTrackingCodesForUser(env.DB, user, body.claimTrackingCodes);
+    const cookie = await createUserSession(request, env, user.id);
+    const myStats = await getUserFeedbackStats(env.DB, user.id);
+
+    return jsonResponse(
+      { ok: true, user, claimedCount, myStats },
+      200,
+      { "set-cookie": cookie }
+    );
+  }
+
+  if (url.pathname === "/api/auth/logout") {
+    if (request.method !== "POST") return jsonResponse({ error: "Method not allowed" }, 405);
+    if (dbConfigured) {
+      const cookies = parseCookies(request);
+      const token = cookies[USER_COOKIE_NAME];
+      if (token) {
+        await ensureSchema(env.DB);
+        const tokenHash = await sha256Hex(token);
+        await env.DB.prepare("DELETE FROM user_sessions WHERE token_hash = ?")
+          .bind(tokenHash)
+          .run();
+      }
+    }
+    return jsonResponse(
+      { ok: true, user: null },
+      200,
+      { "set-cookie": buildNamedCookieHeader(request, USER_COOKIE_NAME, "", 0) }
     );
   }
 
@@ -453,14 +825,112 @@ export async function handleFeedbackApi(request, env) {
   const bucketConfigured = Boolean(env && env.FEEDBACK_BUCKET);
   const adminConfigured = Boolean(env && env.ADMIN_PASSWORD);
 
-  // GET /api/feedback — public list
+  // GET /api/feedback/track?code=NL-XXXXXX — lookup single feedback by receipt code
+  if (path === "/api/feedback/track" && request.method === "GET") {
+    if (!dbConfigured) {
+      return jsonResponse({ error: "尚未绑定 D1 数据库（DB）" }, 503);
+    }
+    await ensureSchema(env.DB);
+    const code = String(url.searchParams.get("code") || "").trim().toUpperCase();
+    if (!TRACKING_CODE_RE.test(code)) {
+      return jsonResponse({ error: "请输入有效的回执码（例如 NL-XXXXXX）" }, 400);
+    }
+    const row = await env.DB.prepare("SELECT * FROM feedback_items WHERE tracking_code = ?")
+      .bind(code)
+      .first();
+    if (!row) {
+      return jsonResponse({ error: "未找到该回执码对应的反馈记录" }, 404);
+    }
+    const sessionUser = await getSessionUser(request, env);
+    return jsonResponse({
+      ok: true,
+      item: serializeFeedbackRow(row, sessionUser ? sessionUser.id : "", true)
+    });
+  }
+
+  // POST /api/feedback/claim — bind an anonymous submission to logged-in user
+  if (path === "/api/feedback/claim" && request.method === "POST") {
+    if (!dbConfigured) {
+      return jsonResponse({ error: "尚未绑定 D1 数据库（DB）" }, 503);
+    }
+    const sessionUser = await getSessionUser(request, env);
+    if (!sessionUser) {
+      return jsonResponse({ error: "请先登录账号后再绑定反馈记录" }, 401);
+    }
+    await ensureSchema(env.DB);
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return jsonResponse({ error: "请求格式错误" }, 400);
+    }
+    const code = String(body.trackingCode || "").trim().toUpperCase();
+    if (!TRACKING_CODE_RE.test(code)) {
+      return jsonResponse({ error: "回执码格式无效（例如 NL-XXXXXX）" }, 400);
+    }
+    const existing = await env.DB.prepare("SELECT * FROM feedback_items WHERE tracking_code = ?")
+      .bind(code)
+      .first();
+    if (!existing) {
+      return jsonResponse({ error: "未找到该回执码对应的反馈记录" }, 404);
+    }
+    if (existing.user_id && existing.user_id !== sessionUser.id) {
+      return jsonResponse({ error: "该反馈记录已绑定其他账号" }, 409);
+    }
+    const authorName = sessionUser.displayName || sessionUser.username;
+    if (!existing.user_id) {
+      await env.DB.prepare("UPDATE feedback_items SET user_id = ?, author_name = ? WHERE id = ?")
+        .bind(sessionUser.id, authorName, existing.id)
+        .run();
+    }
+    return jsonResponse({
+      ok: true,
+      item: serializeFeedbackRow(
+        { ...existing, user_id: sessionUser.id, author_name: authorName },
+        sessionUser.id,
+        true
+      )
+    });
+  }
+
+  // POST /api/feedback/mark-seen — mark all updates for logged-in user as seen
+  if (path === "/api/feedback/mark-seen" && request.method === "POST") {
+    if (!dbConfigured) return jsonResponse({ error: "尚未绑定 D1 数据库（DB）" }, 503);
+    const sessionUser = await getSessionUser(request, env);
+    if (!sessionUser) return jsonResponse({ error: "请先登录" }, 401);
+    await ensureSchema(env.DB);
+    const now = new Date().toISOString();
+    await env.DB.prepare("UPDATE feedback_items SET user_seen_at = ? WHERE user_id = ?")
+      .bind(now, sessionUser.id)
+      .run();
+    return jsonResponse({ ok: true, seenAt: now });
+  }
+
+  // POST /api/feedback/:id/seen — mark one item as seen by its owner
+  const seenMatch = path.match(/^\/api\/feedback\/([A-Za-z0-9_-]+)\/seen$/);
+  if (seenMatch && request.method === "POST") {
+    if (!dbConfigured) return jsonResponse({ error: "尚未绑定 D1 数据库（DB）" }, 503);
+    const sessionUser = await getSessionUser(request, env);
+    if (!sessionUser) return jsonResponse({ error: "请先登录" }, 401);
+    await ensureSchema(env.DB);
+    const now = new Date().toISOString();
+    await env.DB.prepare("UPDATE feedback_items SET user_seen_at = ? WHERE id = ? AND user_id = ?")
+      .bind(now, seenMatch[1], sessionUser.id)
+      .run();
+    return jsonResponse({ ok: true, seenAt: now });
+  }
+
+  // GET /api/feedback — public list (plus personal scope/update tracking when logged in)
   if (path === "/api/feedback" && request.method === "GET") {
     const isAdmin = await isAdminRequest(request, env);
+    const sessionUser = dbConfigured ? await getSessionUser(request, env) : null;
     if (!dbConfigured) {
       return jsonResponse({
         configured: false,
         storage: { db: false, r2: bucketConfigured, admin: adminConfigured },
         isAdmin,
+        user: null,
+        myStats: { total: 0, unread: 0 },
         items: []
       });
     }
@@ -470,10 +940,27 @@ export async function handleFeedbackApi(request, env) {
     const typeFilter = url.searchParams.get("type") || "all";
     const statusFilter = url.searchParams.get("status") || "all";
     const pluginFilter = url.searchParams.get("plugin") || "all";
+    const scope = url.searchParams.get("scope") || "all";
+    const myStats = sessionUser ? await getUserFeedbackStats(env.DB, sessionUser.id) : { total: 0, unread: 0 };
+
+    if (scope === "mine" && !sessionUser) {
+      return jsonResponse({
+        configured: true,
+        storage: { db: true, r2: bucketConfigured, admin: adminConfigured },
+        isAdmin,
+        user: null,
+        myStats,
+        items: []
+      });
+    }
 
     const conditions = [];
     const binds = [];
 
+    if (scope === "mine" && sessionUser) {
+      conditions.push("user_id = ?");
+      binds.push(sessionUser.id);
+    }
     if (VALID_TYPES.has(typeFilter)) {
       conditions.push("type = ?");
       binds.push(typeFilter);
@@ -492,22 +979,26 @@ export async function handleFeedbackApi(request, env) {
     const stmt = binds.length > 0 ? env.DB.prepare(sql).bind(...binds) : env.DB.prepare(sql);
     const result = await stmt.all();
     const rows = Array.isArray(result && result.results) ? result.results : [];
+    const currentUserId = sessionUser ? sessionUser.id : "";
 
     return jsonResponse({
       configured: true,
       storage: { db: true, r2: bucketConfigured, admin: adminConfigured },
       isAdmin,
-      items: rows.map(serializeFeedbackRow)
+      user: sessionUser,
+      myStats,
+      items: rows.map((row) => serializeFeedbackRow(row, currentUserId, isAdmin))
     });
   }
 
-  // POST /api/feedback — public submit bug or feature request
+  // POST /api/feedback — public submit bug or feature request (login optional)
   if (path === "/api/feedback" && request.method === "POST") {
     if (!dbConfigured) {
       return jsonResponse({ error: "尚未绑定 D1 数据库（DB），请先在 Cloudflare 后台绑定" }, 503);
     }
 
     await ensureSchema(env.DB);
+    const sessionUser = await getSessionUser(request, env);
 
     let body;
     try {
@@ -562,12 +1053,16 @@ export async function handleFeedbackApi(request, env) {
     }
 
     const id = randomId(type === "bug" ? "bug" : "feat");
+    const trackingCode = generateTrackingCode();
     const now = new Date().toISOString();
+    const userId = sessionUser ? sessionUser.id : "";
+    const authorName = sessionUser ? sessionUser.displayName || sessionUser.username : "";
+    const userSeenAt = sessionUser ? now : "";
 
     await env.DB.prepare(
       `INSERT INTO feedback_items
-        (id, type, plugin_id, title, description, plugin_version, device_env, contact, status, dev_note, attachments_json, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', ?, ?, ?)`
+        (id, type, plugin_id, title, description, plugin_version, device_env, contact, status, dev_note, attachments_json, user_id, author_name, tracking_code, dev_updated_at, user_seen_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', ?, ?, ?, ?, '', ?, ?, ?)`
     )
       .bind(
         id,
@@ -579,6 +1074,10 @@ export async function handleFeedbackApi(request, env) {
         deviceEnv,
         contact,
         JSON.stringify(safeAttachments),
+        userId,
+        authorName,
+        trackingCode,
+        userSeenAt,
         now,
         now
       )
@@ -596,11 +1095,16 @@ export async function handleFeedbackApi(request, env) {
       status: "pending",
       dev_note: "",
       attachments_json: JSON.stringify(safeAttachments),
+      user_id: userId,
+      author_name: authorName,
+      tracking_code: trackingCode,
+      dev_updated_at: "",
+      user_seen_at: userSeenAt,
       created_at: now,
       updated_at: now
     };
 
-    return jsonResponse({ ok: true, item: serializeFeedbackRow(row) }, 201);
+    return jsonResponse({ ok: true, item: serializeFeedbackRow(row, userId, true) }, 201);
   }
 
   // PATCH / DELETE /api/feedback/:id — Developer ONLY
@@ -643,19 +1147,24 @@ export async function handleFeedbackApi(request, env) {
       const now = new Date().toISOString();
 
       await env.DB.prepare(
-        "UPDATE feedback_items SET status = ?, dev_note = ?, updated_at = ? WHERE id = ?"
+        "UPDATE feedback_items SET status = ?, dev_note = ?, dev_updated_at = ?, updated_at = ? WHERE id = ?"
       )
-        .bind(nextStatus, nextDevNote, now, id)
+        .bind(nextStatus, nextDevNote, now, now, id)
         .run();
 
       return jsonResponse({
         ok: true,
-        item: serializeFeedbackRow({
-          ...existing,
-          status: nextStatus,
-          dev_note: nextDevNote,
-          updated_at: now
-        })
+        item: serializeFeedbackRow(
+          {
+            ...existing,
+            status: nextStatus,
+            dev_note: nextDevNote,
+            dev_updated_at: now,
+            updated_at: now
+          },
+          "",
+          true
+        )
       });
     }
 

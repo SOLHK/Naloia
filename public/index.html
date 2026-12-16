@@ -75,6 +75,16 @@
             </svg>
           </button>
 
+          <button
+            class="btn btn--sm btn--soft user-nav-btn"
+            type="button"
+            id="topbar-user-btn"
+            aria-label="用户登录以追踪反馈进度"
+          >
+            <span id="topbar-user-label">登录追踪进度</span>
+            <span class="nav-badge nav-badge--alert" id="topbar-unread-badge" hidden></span>
+          </button>
+
           <a
             class="btn btn--primary btn--sm"
             href="https://t.me/Naloiafeed"
@@ -160,6 +170,10 @@
               <button class="btn btn--sm btn--soft" type="button" id="hero-open-board-btn">
                 <span id="hero-board-btn-label">反馈看板</span>
                 <span class="btn__meta" id="hero-board-count"></span>
+              </button>
+              <button class="btn btn--sm" type="button" id="hero-my-feedback-btn">
+                <span id="hero-my-btn-label">我的反馈进度</span>
+                <span class="nav-badge nav-badge--alert" id="hero-my-unread-badge" hidden></span>
               </button>
             </div>
           </div>
@@ -564,6 +578,9 @@
             <button class="btn btn--sm" type="button" id="open-feature-btn">
               提交功能需求
             </button>
+            <button class="btn btn--sm btn--soft" type="button" id="board-user-auth-btn">
+              用户登录
+            </button>
             <button class="btn btn--sm btn--soft" type="button" id="admin-auth-btn">
               开发者登录
             </button>
@@ -588,13 +605,35 @@
           <div class="admin-workbench__stats" id="admin-workbench-stats"></div>
         </div>
 
+        <div class="user-update-banner" id="user-update-banner" hidden>
+          <div class="user-update-banner__info">
+            <strong id="user-update-banner-title">你有新的反馈进度更新</strong>
+            <span>开发者已更新你提交的 Bug 或功能需求状态/回复，点击卡片可查看详情。</span>
+          </div>
+          <div class="user-update-banner__actions">
+            <button class="btn btn--primary btn--sm" type="button" id="user-view-mine-btn">查看我的反馈</button>
+            <button class="btn btn--sm" type="button" id="user-mark-seen-btn">全部标为已读</button>
+          </div>
+        </div>
+
         <div class="board-modal__toolbar">
           <div class="feedback-toolbar">
-            <div class="segmented" role="group" aria-label="按反馈类型筛选" id="feedback-type-segmented">
-              <div class="segmented__indicator" id="feedback-type-indicator" aria-hidden="true"></div>
-              <button class="segmented__btn" type="button" data-fb-type="all" aria-pressed="true">全部</button>
-              <button class="segmented__btn" type="button" data-fb-type="bug" aria-pressed="false">Bug 反馈</button>
-              <button class="segmented__btn" type="button" data-fb-type="feature" aria-pressed="false">功能需求</button>
+            <div class="feedback-toolbar__left">
+              <div class="segmented" role="group" aria-label="查看范围" id="feedback-scope-segmented">
+                <div class="segmented__indicator" id="feedback-scope-indicator" aria-hidden="true"></div>
+                <button class="segmented__btn" type="button" data-fb-scope="all" aria-pressed="true">全部反馈</button>
+                <button class="segmented__btn" type="button" data-fb-scope="mine" aria-pressed="false">
+                  <span>我的提交</span>
+                  <span class="nav-badge nav-badge--alert" id="scope-mine-badge" hidden></span>
+                </button>
+              </div>
+
+              <div class="segmented" role="group" aria-label="按反馈类型筛选" id="feedback-type-segmented">
+                <div class="segmented__indicator" id="feedback-type-indicator" aria-hidden="true"></div>
+                <button class="segmented__btn" type="button" data-fb-type="all" aria-pressed="true">全部</button>
+                <button class="segmented__btn" type="button" data-fb-type="bug" aria-pressed="false">Bug</button>
+                <button class="segmented__btn" type="button" data-fb-type="feature" aria-pressed="false">需求</button>
+              </div>
             </div>
 
             <div class="feedback-filters">
@@ -617,6 +656,18 @@
               </select>
             </div>
           </div>
+
+          <form class="feedback-track-bar" id="feedback-track-form">
+            <input
+              class="input-control input-control--sm"
+              id="feedback-track-input"
+              type="text"
+              maxlength="20"
+              placeholder="输入回执码（如 NL-XXXXXX）快速查询或绑定历史提交"
+            />
+            <button class="btn btn--sm" type="submit" id="feedback-track-btn">查询进度</button>
+            <button class="btn btn--sm btn--soft" type="button" id="feedback-claim-btn" hidden>绑定到我的账号</button>
+          </form>
         </div>
 
         <div class="board-modal__body">
@@ -765,6 +816,86 @@
         </div>
         <div class="sheet__body" id="fb-detail-body"></div>
         <div class="sheet__footer" id="fb-detail-footer"></div>
+      </div>
+    </div>
+
+    <!-- User Account Login / Register Dialog -->
+    <div
+      class="cmd-root"
+      id="user-auth-root"
+      data-open="false"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="user-auth-title"
+      aria-hidden="true"
+    >
+      <div class="overlay-backdrop" id="user-auth-backdrop"></div>
+      <div class="cmd-dialog">
+        <div class="sheet__header">
+          <div>
+            <h3 class="plugin-card__name" id="user-auth-title">登录 Naloia 账号</h3>
+            <div class="plugin-card__host">不登录也能提交 Bug；登录后可查看采纳、开发排期与修复通知</div>
+          </div>
+          <button class="icon-btn icon-btn--ghost" type="button" id="user-auth-close-btn" aria-label="关闭账号弹窗">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <form class="admin-login-body" id="user-auth-form">
+          <div class="segmented" role="group" aria-label="切换登录或注册" id="user-auth-mode-seg">
+            <div class="segmented__indicator" id="user-auth-mode-indicator" aria-hidden="true"></div>
+            <button class="segmented__btn" type="button" data-auth-mode="login" aria-pressed="true">登录</button>
+            <button class="segmented__btn" type="button" data-auth-mode="register" aria-pressed="false">注册账号</button>
+          </div>
+
+          <label class="field">
+            <span class="field__label">用户名 *</span>
+            <input
+              class="input-control"
+              id="user-auth-username"
+              type="text"
+              minlength="2"
+              maxlength="24"
+              autocomplete="username"
+              required
+              placeholder="2-24 位字母、数字、中文或下划线"
+            />
+          </label>
+
+          <label class="field" id="user-auth-display-field" hidden>
+            <span class="field__label">显示昵称（选填）</span>
+            <input
+              class="input-control"
+              id="user-auth-displayname"
+              type="text"
+              maxlength="24"
+              placeholder="默认与用户名一致"
+            />
+          </label>
+
+          <label class="field">
+            <span class="field__label">密码 *</span>
+            <input
+              class="input-control"
+              id="user-auth-password"
+              type="password"
+              minlength="6"
+              maxlength="128"
+              autocomplete="current-password"
+              required
+              placeholder="至少 6 位密码"
+            />
+          </label>
+
+          <div class="user-auth-tip" id="user-auth-claim-tip" hidden></div>
+
+          <div class="plugin-card__actions">
+            <button class="btn btn--primary" type="submit" id="user-auth-submit">登录并查看进度</button>
+            <button class="btn" type="button" id="user-auth-cancel">取消</button>
+          </div>
+        </form>
       </div>
     </div>
 

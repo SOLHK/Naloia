@@ -11,9 +11,12 @@ const state = {
   toastTimer: null,
   // Feedback & Developer Review state
   isAdmin: false,
+  user: null,
+  myStats: { total: 0, unread: 0 },
   feedbackConfigured: true,
   feedbackStorage: { db: true, r2: true, admin: true },
   feedbackItems: [],
+  feedbackScopeFilter: "all",
   feedbackTypeFilter: "all",
   feedbackPluginFilter: "all",
   feedbackStatusFilter: "all",
@@ -23,8 +26,37 @@ const state = {
   pendingAttachments: [],
   uploadingCount: 0,
   activeFeedbackId: null,
-  adminLoginOpen: false
+  adminLoginOpen: false,
+  userAuthOpen: false,
+  userAuthMode: "login"
 };
+
+const TRACKING_CODES_STORAGE_KEY = "naloia_my_tracking_codes";
+
+function getSavedTrackingCodes() {
+  try {
+    const raw = localStorage.getItem(TRACKING_CODES_STORAGE_KEY);
+    const parsed = JSON.parse(raw || "[]");
+    return Array.isArray(parsed) ? parsed.filter((c) => typeof c === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveTrackingCode(code) {
+  if (!code) return;
+  try {
+    const list = getSavedTrackingCodes().filter((c) => c !== code);
+    list.unshift(code);
+    localStorage.setItem(TRACKING_CODES_STORAGE_KEY, JSON.stringify(list.slice(0, 20)));
+  } catch {}
+}
+
+function clearSavedTrackingCodes() {
+  try {
+    localStorage.removeItem(TRACKING_CODES_STORAGE_KEY);
+  } catch {}
+}
 
 const PLUGIN_LABELS = {
   fanqiex: "FanqieX",
@@ -164,7 +196,8 @@ function hasAnyOpenOverlay() {
       state.feedbackBoardOpen ||
       state.submitOpen ||
       state.activeFeedbackId ||
-      state.adminLoginOpen
+      state.adminLoginOpen ||
+      state.userAuthOpen
   );
 }
 
@@ -741,7 +774,18 @@ function buildCommandItems(query) {
       keywords: "board 看板 反馈 需求 后台",
       action: () => {
         closeCommandPalette();
-        openFeedbackBoard();
+        openFeedbackBoard("all");
+      }
+    },
+    {
+      group: "反馈与需求",
+      title: state.user ? `我的反馈进度（@${state.user.username}）` : "用户登录 / 注册（追踪反馈进度）",
+      sub: state.user ? `共 ${state.myStats.total} 条提交，${state.myStats.unread} 条新更新` : "登录后可查看 Bug 修复与需求采纳进展",
+      keywords: "user login account 我的 反馈 进度 通知 登录 注册",
+      action: () => {
+        closeCommandPalette();
+        if (state.user) openFeedbackBoard("mine");
+        else openUserAuth("login");
       }
     },
     {
@@ -970,6 +1014,9 @@ function initCommandPalette() {
       } else if (state.adminLoginOpen) {
         e.preventDefault();
         closeAdminLogin();
+      } else if (state.userAuthOpen) {
+        e.preventDefault();
+        closeUserAuth();
       } else if (state.submitOpen) {
         e.preventDefault();
         closeFeedbackSubmit();
@@ -1053,9 +1100,23 @@ async function syncReleases(forceRefresh = false) {
 /* ==========================================================================
    Feedback Board, Uploads & Developer Review
    ========================================================================== */
-function openFeedbackBoard() {
+function setFeedbackScope(scope) {
+  state.feedbackScopeFilter = scope === "mine" ? "mine" : "all";
+  const seg = document.getElementById("feedback-scope-segmented");
+  if (seg) {
+    for (const btn of seg.querySelectorAll("button[data-fb-scope]")) {
+      btn.setAttribute("aria-pressed", btn.getAttribute("data-fb-scope") === state.feedbackScopeFilter ? "true" : "false");
+    }
+  }
+  requestAnimationFrame(() => updateGenericSegmentIndicator("feedback-scope-segmented", "feedback-scope-indicator"));
+}
+
+function openFeedbackBoard(initialScope = null) {
   if (!state.feedbackBoardOpen) {
     state.previousFocusEl = document.activeElement;
+  }
+  if (initialScope === "mine" || initialScope === "all") {
+    setFeedbackScope(initialScope);
   }
   state.feedbackBoardOpen = true;
   const root = document.getElementById("feedback-board-root");
@@ -1066,9 +1127,11 @@ function openFeedbackBoard() {
   }
   syncBodyOverlayLock();
   updateAdminButtonUI();
+  updateUserAccountUI();
   renderAdminWorkbenchStats();
   fetchFeedbackList();
   requestAnimationFrame(() => {
+    updateGenericSegmentIndicator("feedback-scope-segmented", "feedback-scope-indicator");
     updateGenericSegmentIndicator("feedback-type-segmented", "feedback-type-indicator");
     if (dialog) dialog.focus();
   });
@@ -1138,6 +1201,57 @@ function updateFeedbackEntryBadges() {
   }
 }
 
+function updateUserAccountUI() {
+  const user = state.user;
+  const unread = (state.myStats && state.myStats.unread) || 0;
+  const total = (state.myStats && state.myStats.total) || 0;
+
+  const topbarLabel = document.getElementById("topbar-user-label");
+  const topbarUnread = document.getElementById("topbar-unread-badge");
+  if (topbarLabel) {
+    topbarLabel.textContent = user ? `@${user.displayName || user.username}` : "登录追踪进度";
+  }
+  if (topbarUnread) {
+    topbarUnread.textContent = unread > 99 ? "99+" : String(unread);
+    topbarUnread.hidden = !(user && unread > 0);
+  }
+
+  const heroMyLabel = document.getElementById("hero-my-btn-label");
+  const heroMyUnread = document.getElementById("hero-my-unread-badge");
+  if (heroMyLabel) {
+    heroMyLabel.textContent = user ? `我的进度 (${total})` : "我的反馈进度";
+  }
+  if (heroMyUnread) {
+    heroMyUnread.textContent = unread > 99 ? "99+" : String(unread);
+    heroMyUnread.hidden = !(user && unread > 0);
+  }
+
+  const boardUserBtn = document.getElementById("board-user-auth-btn");
+  if (boardUserBtn) {
+    boardUserBtn.textContent = user ? `@${user.displayName || user.username} · 退出` : "用户登录";
+  }
+
+  const scopeMineBadge = document.getElementById("scope-mine-badge");
+  if (scopeMineBadge) {
+    scopeMineBadge.textContent = unread > 99 ? "99+" : String(unread);
+    scopeMineBadge.hidden = !(user && unread > 0);
+  }
+
+  const updateBanner = document.getElementById("user-update-banner");
+  const updateBannerTitle = document.getElementById("user-update-banner-title");
+  if (updateBanner) {
+    updateBanner.hidden = !(user && unread > 0);
+  }
+  if (updateBannerTitle && unread > 0) {
+    updateBannerTitle.textContent = `你有 ${unread} 条反馈/需求有新进展`;
+  }
+
+  const claimBtn = document.getElementById("feedback-claim-btn");
+  if (claimBtn) {
+    claimBtn.hidden = !user;
+  }
+}
+
 function updateAdminButtonUI() {
   const btn = document.getElementById("admin-auth-btn");
   if (btn) {
@@ -1190,11 +1304,42 @@ function renderFeedbackGrid() {
     return;
   }
 
+  if (state.feedbackScopeFilter === "mine" && !state.user) {
+    grid.replaceChildren(
+      el("div", { className: "feedback-empty" }, [
+        el("strong", { textContent: "登录账号以查看你的反馈与需求后续进度" }),
+        el("span", {
+          textContent: "未登录也可以直接提交 Bug；登录或注册后可自动汇总你提交过的记录，并在开发者更新状态（已规划 / 开发中 / 已修复 / 不予采纳）或回复时收到提示。"
+        }),
+        el("div", { className: "section__actions" }, [
+          el("button", {
+            className: "btn btn--primary btn--sm",
+            type: "button",
+            textContent: "登录 / 注册账号",
+            onClick: () => openUserAuth("login")
+          }),
+          el("button", {
+            className: "btn btn--sm",
+            type: "button",
+            textContent: "免登录提交 Bug",
+            onClick: () => openFeedbackSubmit("bug")
+          })
+        ])
+      ])
+    );
+    return;
+  }
+
   const items = state.feedbackItems;
   if (!items || items.length === 0) {
     grid.replaceChildren(
       el("div", { className: "feedback-empty" }, [
-        el("span", { textContent: "当前筛选条件下还没有反馈或需求记录。" }),
+        el("span", {
+          textContent:
+            state.feedbackScopeFilter === "mine"
+              ? "你当前还没有关联的反馈或需求记录（如果之前未登录提交，可在上方输入回执码绑定）。"
+              : "当前筛选条件下还没有反馈或需求记录。"
+        }),
         el("div", { className: "section__actions" }, [
           el("button", {
             className: "btn btn--primary btn--sm",
@@ -1220,15 +1365,23 @@ function renderFeedbackGrid() {
       const pluginLabel = PLUGIN_LABELS[item.pluginId] || item.pluginId;
       const isBug = item.type === "bug";
 
+      const badgeChildren = [
+        el("span", {
+          className: isBug ? "fb-badge fb-badge--bug" : "fb-badge fb-badge--feature",
+          textContent: isBug ? "Bug" : "功能需求"
+        }),
+        el("span", { className: "fb-badge fb-badge--plugin", textContent: pluginLabel }),
+        el("span", { className: `fb-badge ${statusMeta.cls}`, textContent: statusMeta.label })
+      ];
+      if (item.isMine) {
+        badgeChildren.push(el("span", { className: "fb-badge fb-badge--mine", textContent: "我的" }));
+      }
+      if (item.hasUpdate) {
+        badgeChildren.push(el("span", { className: "fb-badge fb-badge--update", textContent: "状态已更新" }));
+      }
+
       const head = el("div", { className: "feedback-card__head" }, [
-        el("div", { className: "feedback-card__badges" }, [
-          el("span", {
-            className: isBug ? "fb-badge fb-badge--bug" : "fb-badge fb-badge--feature",
-            textContent: isBug ? "Bug" : "功能需求"
-          }),
-          el("span", { className: "fb-badge fb-badge--plugin", textContent: pluginLabel }),
-          el("span", { className: `fb-badge ${statusMeta.cls}`, textContent: statusMeta.label })
-        ]),
+        el("div", { className: "feedback-card__badges" }, badgeChildren),
         el("span", { className: "plugin-card__date", textContent: formatDate(item.createdAt) })
       ]);
 
@@ -1289,21 +1442,23 @@ function renderFeedbackGrid() {
 
       const footer = el("div", { className: "frame__footer" }, [
         el("span", {
-          textContent:
-            item.attachments && item.attachments.length > 0
-              ? `附带 ${item.attachments.length} 个附件`
-              : "点击查看详情"
+          textContent: [
+            item.authorName || "匿名用户",
+            item.attachments && item.attachments.length > 0 ? `${item.attachments.length} 个附件` : ""
+          ]
+            .filter(Boolean)
+            .join(" · ")
         }),
         el("span", {
           className: "inline-link",
-          textContent: state.isAdmin ? "审核与回复" : "查看详情"
+          textContent: state.isAdmin ? "审核与回复" : item.hasUpdate ? "查看新进度" : "查看详情"
         })
       ]);
 
       return el(
         "article",
         {
-          className: "frame feedback-card",
+          className: item.hasUpdate ? "frame feedback-card feedback-card--unread" : "frame feedback-card",
           tabindex: "0",
           role: "button",
           "aria-label": `查看${isBug ? "Bug" : "需求"}：${item.title}`,
@@ -1324,6 +1479,7 @@ function renderFeedbackGrid() {
 async function fetchFeedbackList() {
   try {
     const params = new URLSearchParams();
+    if (state.feedbackScopeFilter === "mine") params.set("scope", "mine");
     if (state.feedbackTypeFilter !== "all") params.set("type", state.feedbackTypeFilter);
     if (state.feedbackPluginFilter !== "all") params.set("plugin", state.feedbackPluginFilter);
     if (state.feedbackStatusFilter !== "all") params.set("status", state.feedbackStatusFilter);
@@ -1338,9 +1494,12 @@ async function fetchFeedbackList() {
     state.feedbackConfigured = Boolean(data.configured);
     state.feedbackStorage = data.storage || { db: false, r2: false, admin: false };
     state.isAdmin = Boolean(data.isAdmin);
+    state.user = data.user || null;
+    state.myStats = data.myStats || { total: 0, unread: 0 };
     state.feedbackItems = Array.isArray(data.items) ? data.items : [];
 
     updateAdminButtonUI();
+    updateUserAccountUI();
     updateFeedbackEntryBadges();
     renderAdminWorkbenchStats();
     renderFeedbackGrid();
@@ -1548,13 +1707,43 @@ function renderFeedbackDetail() {
     el("span", { className: `fb-badge ${statusMeta.cls}`, textContent: statusMeta.label })
   ]);
 
-  const envLine = [item.deviceEnv, item.contact ? `联系：${item.contact}` : ""].filter(Boolean).join(" · ");
+  const envLine = [
+    item.authorName ? `提交者：${item.authorName}` : "",
+    item.deviceEnv,
+    item.contact ? `联系：${item.contact}` : ""
+  ]
+    .filter(Boolean)
+    .join(" · ");
   sections.push(
     el("div", { className: "form-stack", style: "gap: 10px" }, [
       badgeRow,
       envLine ? el("div", { className: "feedback-card__meta", textContent: envLine }) : null
     ])
   );
+
+  if (item.trackingCode) {
+    sections.push(
+      el("div", { className: "tracking-code-box" }, [
+        el("div", {}, [
+          el("span", { textContent: "进度追踪回执码：" }),
+          el("strong", { className: "mono", textContent: item.trackingCode })
+        ]),
+        el("button", {
+          className: "btn btn--sm",
+          type: "button",
+          textContent: "复制回执码",
+          onClick: async () => {
+            try {
+              await navigator.clipboard.writeText(item.trackingCode);
+              showToast(`已复制回执码 ${item.trackingCode}`);
+            } catch {
+              showToast(`回执码：${item.trackingCode}`);
+            }
+          }
+        })
+      ])
+    );
+  }
 
   // Description
   sections.push(
@@ -1763,6 +1952,17 @@ function openFeedbackDetail(id) {
   if (!item) return;
   state.previousFocusEl = document.activeElement;
   state.activeFeedbackId = id;
+
+  if (item.isMine && item.hasUpdate) {
+    item.hasUpdate = false;
+    if (state.myStats && state.myStats.unread > 0) {
+      state.myStats.unread -= 1;
+    }
+    updateUserAccountUI();
+    renderFeedbackGrid();
+    fetch(`/api/feedback/${encodeURIComponent(id)}/seen`, { method: "POST" }).catch(() => {});
+  }
+
   renderFeedbackDetail();
 
   const root = document.getElementById("feedback-detail-root");
@@ -1784,6 +1984,96 @@ function closeFeedbackDetail() {
   syncBodyOverlayLock();
   if (state.previousFocusEl && typeof state.previousFocusEl.focus === "function") {
     state.previousFocusEl.focus();
+  }
+}
+
+/* --- User Account Login / Register Dialog --- */
+function setUserAuthMode(mode) {
+  state.userAuthMode = mode === "register" ? "register" : "login";
+  const isReg = state.userAuthMode === "register";
+
+  const seg = document.getElementById("user-auth-mode-seg");
+  if (seg) {
+    for (const btn of seg.querySelectorAll("button[data-auth-mode]")) {
+      btn.setAttribute("aria-pressed", btn.getAttribute("data-auth-mode") === state.userAuthMode ? "true" : "false");
+    }
+  }
+  requestAnimationFrame(() => updateGenericSegmentIndicator("user-auth-mode-seg", "user-auth-mode-indicator"));
+
+  const titleEl = document.getElementById("user-auth-title");
+  const displayField = document.getElementById("user-auth-display-field");
+  const passInput = document.getElementById("user-auth-password");
+  const submitBtn = document.getElementById("user-auth-submit");
+
+  if (titleEl) titleEl.textContent = isReg ? "注册 Naloia 账号" : "登录 Naloia 账号";
+  if (displayField) displayField.hidden = !isReg;
+  if (passInput) passInput.setAttribute("autocomplete", isReg ? "new-password" : "current-password");
+  if (submitBtn) submitBtn.textContent = isReg ? "注册并关联我的提交" : "登录并查看进度";
+}
+
+function openUserAuth(mode = "login") {
+  state.previousFocusEl = document.activeElement;
+  state.userAuthOpen = true;
+  setUserAuthMode(mode);
+
+  const savedCodes = getSavedTrackingCodes();
+  const tipEl = document.getElementById("user-auth-claim-tip");
+  if (tipEl) {
+    if (savedCodes.length > 0) {
+      tipEl.hidden = false;
+      tipEl.textContent = `检测到本机已有 ${savedCodes.length} 条免登录提交的反馈记录，登录或注册后将自动绑定到你的账号。`;
+    } else {
+      tipEl.hidden = true;
+    }
+  }
+
+  const root = document.getElementById("user-auth-root");
+  const input = document.getElementById("user-auth-username");
+  if (root) {
+    root.setAttribute("data-open", "true");
+    root.setAttribute("aria-hidden", "false");
+  }
+  syncBodyOverlayLock();
+  if (input) requestAnimationFrame(() => input.focus());
+}
+
+function closeUserAuth() {
+  const root = document.getElementById("user-auth-root");
+  if (!root || !state.userAuthOpen) return;
+  state.userAuthOpen = false;
+  root.setAttribute("data-open", "false");
+  root.setAttribute("aria-hidden", "true");
+  syncBodyOverlayLock();
+  if (state.previousFocusEl && typeof state.previousFocusEl.focus === "function") {
+    state.previousFocusEl.focus();
+  }
+}
+
+async function logoutUser() {
+  try {
+    await fetch("/api/auth/logout", { method: "POST" });
+  } catch {}
+  state.user = null;
+  state.myStats = { total: 0, unread: 0 };
+  updateUserAccountUI();
+  await fetchFeedbackList();
+  showToast("已退出用户账号");
+}
+
+async function markAllFeedbackSeen() {
+  if (!state.user) return;
+  try {
+    const res = await fetch("/api/feedback/mark-seen", { method: "POST" });
+    if (!res.ok) throw new Error("操作失败");
+    state.myStats.unread = 0;
+    for (const item of state.feedbackItems) {
+      if (item.isMine) item.hasUpdate = false;
+    }
+    updateUserAccountUI();
+    renderFeedbackGrid();
+    showToast("已将所有反馈更新标为已读");
+  } catch {
+    showToast("标记已读失败，请重试");
   }
 }
 
@@ -1827,17 +2117,47 @@ async function logoutAdmin() {
 
 function initFeedbackModule() {
   const navFeedbackBtn = document.getElementById("nav-feedback-btn");
+  const topbarUserBtn = document.getElementById("topbar-user-btn");
   const heroBugBtn = document.getElementById("hero-open-bug-btn");
   const heroFeatBtn = document.getElementById("hero-open-feature-btn");
   const heroBoardBtn = document.getElementById("hero-open-board-btn");
+  const heroMyBtn = document.getElementById("hero-my-feedback-btn");
   const boardCloseBtn = document.getElementById("fb-board-close-btn");
   const boardBackdrop = document.getElementById("fb-board-backdrop");
   const openBugBtn = document.getElementById("open-bug-btn");
   const openFeatBtn = document.getElementById("open-feature-btn");
+  const boardUserBtn = document.getElementById("board-user-auth-btn");
   const adminBtn = document.getElementById("admin-auth-btn");
+  const viewMineBtn = document.getElementById("user-view-mine-btn");
+  const markSeenBtn = document.getElementById("user-mark-seen-btn");
 
-  if (navFeedbackBtn) navFeedbackBtn.addEventListener("click", openFeedbackBoard);
-  if (heroBoardBtn) heroBoardBtn.addEventListener("click", openFeedbackBoard);
+  if (navFeedbackBtn) navFeedbackBtn.addEventListener("click", () => openFeedbackBoard("all"));
+  if (heroBoardBtn) heroBoardBtn.addEventListener("click", () => openFeedbackBoard("all"));
+  if (heroMyBtn) {
+    heroMyBtn.addEventListener("click", () => {
+      if (state.user) openFeedbackBoard("mine");
+      else openUserAuth("login");
+    });
+  }
+  if (topbarUserBtn) {
+    topbarUserBtn.addEventListener("click", () => {
+      if (state.user) openFeedbackBoard("mine");
+      else openUserAuth("login");
+    });
+  }
+  if (boardUserBtn) {
+    boardUserBtn.addEventListener("click", () => {
+      if (state.user) logoutUser();
+      else openUserAuth("login");
+    });
+  }
+  if (viewMineBtn) {
+    viewMineBtn.addEventListener("click", () => {
+      setFeedbackScope("mine");
+      fetchFeedbackList();
+    });
+  }
+  if (markSeenBtn) markSeenBtn.addEventListener("click", markAllFeedbackSeen);
   if (heroBugBtn) heroBugBtn.addEventListener("click", () => openFeedbackSubmit("bug"));
   if (heroFeatBtn) heroFeatBtn.addEventListener("click", () => openFeedbackSubmit("feature"));
   if (boardCloseBtn) boardCloseBtn.addEventListener("click", closeFeedbackBoard);
@@ -1848,6 +2168,73 @@ function initFeedbackModule() {
     adminBtn.addEventListener("click", () => {
       if (state.isAdmin) logoutAdmin();
       else openAdminLogin();
+    });
+  }
+
+  // Board segmented scope filter (all vs mine)
+  const scopeSeg = document.getElementById("feedback-scope-segmented");
+  if (scopeSeg) {
+    scopeSeg.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-fb-scope]");
+      if (!btn) return;
+      setFeedbackScope(btn.getAttribute("data-fb-scope") || "all");
+      fetchFeedbackList();
+    });
+  }
+
+  // Tracking code lookup & claim
+  const trackForm = document.getElementById("feedback-track-form");
+  const trackInput = document.getElementById("feedback-track-input");
+  const claimBtn = document.getElementById("feedback-claim-btn");
+  if (trackForm && trackInput) {
+    trackForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const code = trackInput.value.trim().toUpperCase();
+      if (!code) {
+        showToast("请输入回执码，例如 NL-XXXXXX");
+        return;
+      }
+      try {
+        const res = await fetch(`/api/feedback/track?code=${encodeURIComponent(code)}`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "查询失败");
+        if (data.item) {
+          const existsIdx = state.feedbackItems.findIndex((i) => i.id === data.item.id);
+          if (existsIdx >= 0) state.feedbackItems[existsIdx] = data.item;
+          else state.feedbackItems.unshift(data.item);
+          openFeedbackDetail(data.item.id);
+        }
+      } catch (err) {
+        showToast(err.message || "未找到对应回执码");
+      }
+    });
+  }
+  if (claimBtn && trackInput) {
+    claimBtn.addEventListener("click", async () => {
+      if (!state.user) {
+        openUserAuth("login");
+        return;
+      }
+      const code = trackInput.value.trim().toUpperCase();
+      if (!code) {
+        showToast("请先输入回执码");
+        return;
+      }
+      try {
+        const res = await fetch("/api/feedback/claim", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ trackingCode: code })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "绑定失败");
+        trackInput.value = "";
+        showToast("已绑定到你的账号");
+        setFeedbackScope("mine");
+        await fetchFeedbackList();
+      } catch (err) {
+        showToast(err.message || "绑定失败");
+      }
     });
   }
 
@@ -1980,7 +2367,15 @@ function initFeedbackModule() {
         state.pendingAttachments = [];
         renderPendingUploads();
         closeFeedbackSubmit();
-        showToast(state.submitType === "bug" ? "Bug 反馈已提交，感谢反馈！" : "功能需求已提交，等待开发者审核");
+        const code = data.item && data.item.trackingCode ? data.item.trackingCode : "";
+        if (code) saveTrackingCode(code);
+        if (state.user) {
+          showToast("已提交并绑定到你的账号，开发者更新状态后可第一时间查看");
+        } else if (code) {
+          showToast(`已提交（回执码 ${code}），登录账号可追踪后续开发进展`);
+        } else {
+          showToast(state.submitType === "bug" ? "Bug 反馈已提交，感谢反馈！" : "功能需求已提交，等待开发者审核");
+        }
         await fetchFeedbackList();
       } catch (err) {
         showToast(err.message || "提交失败，请重试");
@@ -1998,6 +2393,86 @@ function initFeedbackModule() {
   const detailBackdrop = document.getElementById("fb-detail-backdrop");
   if (detailClose) detailClose.addEventListener("click", closeFeedbackDetail);
   if (detailBackdrop) detailBackdrop.addEventListener("click", closeFeedbackDetail);
+
+  // User Login / Register Dialog
+  const userAuthClose = document.getElementById("user-auth-close-btn");
+  const userAuthCancel = document.getElementById("user-auth-cancel");
+  const userAuthBackdrop = document.getElementById("user-auth-backdrop");
+  const userAuthModeSeg = document.getElementById("user-auth-mode-seg");
+  const userAuthForm = document.getElementById("user-auth-form");
+  if (userAuthClose) userAuthClose.addEventListener("click", closeUserAuth);
+  if (userAuthCancel) userAuthCancel.addEventListener("click", closeUserAuth);
+  if (userAuthBackdrop) userAuthBackdrop.addEventListener("click", closeUserAuth);
+  if (userAuthModeSeg) {
+    userAuthModeSeg.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-auth-mode]");
+      if (!btn) return;
+      setUserAuthMode(btn.getAttribute("data-auth-mode"));
+    });
+  }
+  if (userAuthForm) {
+    userAuthForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const usernameEl = document.getElementById("user-auth-username");
+      const displayEl = document.getElementById("user-auth-displayname");
+      const passwordEl = document.getElementById("user-auth-password");
+      const submitBtn = document.getElementById("user-auth-submit");
+
+      const username = usernameEl ? usernameEl.value.trim() : "";
+      const displayName = displayEl ? displayEl.value.trim() : "";
+      const password = passwordEl ? passwordEl.value : "";
+      const isReg = state.userAuthMode === "register";
+
+      if (username.length < 2) {
+        showToast("请输入至少 2 个字符的用户名");
+        return;
+      }
+      if (password.length < 6) {
+        showToast("密码至少需要 6 位");
+        return;
+      }
+
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = isReg ? "注册中…" : "登录中…";
+      }
+
+      try {
+        const endpoint = isReg ? "/api/auth/register" : "/api/auth/login";
+        const body = {
+          username,
+          password,
+          claimTrackingCodes: getSavedTrackingCodes()
+        };
+        if (isReg && displayName) body.displayName = displayName;
+
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body)
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "操作失败");
+
+        state.user = data.user || null;
+        state.myStats = data.myStats || { total: 0, unread: 0 };
+        clearSavedTrackingCodes();
+        if (passwordEl) passwordEl.value = "";
+        closeUserAuth();
+        openFeedbackBoard("mine");
+
+        const claimMsg = data.claimedCount > 0 ? `，已自动关联 ${data.claimedCount} 条历史反馈` : "";
+        showToast(`${isReg ? "注册成功" : "登录成功"}${claimMsg}`);
+      } catch (err) {
+        showToast(err.message || "账号验证失败");
+      } finally {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = isReg ? "注册并关联我的提交" : "登录并查看进度";
+        }
+      }
+    });
+  }
 
   // Admin Login Dialog
   const loginClose = document.getElementById("admin-login-close-btn");

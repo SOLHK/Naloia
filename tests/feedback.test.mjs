@@ -3,13 +3,18 @@ import assert from "node:assert/strict";
 import {
   inspectUploadFile,
   handleAdminAuth,
+  handleUserAuth,
   handleFeedbackApi
 } from "../src/feedback.js";
 
 function createMockD1() {
   const rows = [];
+  const users = [];
+  const sessions = [];
   return {
     rows,
+    users,
+    sessions,
     prepare(sql) {
       let args = [];
       const stmt = {
@@ -31,31 +36,97 @@ function createMockD1() {
               status: "pending",
               dev_note: "",
               attachments_json: args[8],
-              created_at: args[9],
-              updated_at: args[10]
+              user_id: args[9],
+              author_name: args[10],
+              tracking_code: args[11],
+              dev_updated_at: "",
+              user_seen_at: args[12],
+              created_at: args[13],
+              updated_at: args[14]
             });
-          } else if (/^UPDATE feedback_items/i.test(sql)) {
-            const target = rows.find((r) => r.id === args[3]);
+          } else if (/^UPDATE feedback_items SET status =/i.test(sql)) {
+            const target = rows.find((r) => r.id === args[4]);
             if (target) {
               target.status = args[0];
               target.dev_note = args[1];
-              target.updated_at = args[2];
+              target.dev_updated_at = args[2];
+              target.updated_at = args[3];
+            }
+          } else if (/^UPDATE feedback_items SET user_id =/i.test(sql)) {
+            const target = rows.find((r) => r.id === args[2]);
+            if (target) {
+              target.user_id = args[0];
+              target.author_name = args[1];
+            }
+          } else if (/^UPDATE feedback_items SET user_seen_at = \? WHERE id = \? AND user_id = \?/i.test(sql)) {
+            const target = rows.find((r) => r.id === args[1] && r.user_id === args[2]);
+            if (target) {
+              target.user_seen_at = args[0];
+            }
+          } else if (/^UPDATE feedback_items SET user_seen_at = \? WHERE user_id = \?/i.test(sql)) {
+            for (const r of rows) {
+              if (r.user_id === args[1]) r.user_seen_at = args[0];
             }
           } else if (/^DELETE FROM feedback_items/i.test(sql)) {
             const idx = rows.findIndex((r) => r.id === args[0]);
             if (idx >= 0) rows.splice(idx, 1);
+          } else if (/^INSERT INTO users/i.test(sql)) {
+            users.push({
+              id: args[0],
+              username: args[1],
+              display_name: args[2],
+              password_hash: args[3],
+              password_salt: args[4],
+              created_at: args[5],
+              last_login_at: args[6]
+            });
+          } else if (/^UPDATE users SET last_login_at/i.test(sql)) {
+            const u = users.find((x) => x.id === args[1]);
+            if (u) u.last_login_at = args[0];
+          } else if (/^INSERT INTO user_sessions/i.test(sql)) {
+            sessions.push({
+              token_hash: args[0],
+              user_id: args[1],
+              expires_at: args[2],
+              created_at: args[3]
+            });
+          } else if (/^DELETE FROM user_sessions/i.test(sql)) {
+            const idx = sessions.findIndex((s) => s.token_hash === args[0]);
+            if (idx >= 0) sessions.splice(idx, 1);
           }
           return { success: true };
         },
         async first() {
+          if (/FROM users WHERE username = \?/i.test(sql)) {
+            return users.find((u) => u.username === args[0]) || null;
+          }
+          if (/FROM users WHERE id = \?/i.test(sql)) {
+            return users.find((u) => u.id === args[0]) || null;
+          }
+          if (/FROM user_sessions WHERE token_hash = \?/i.test(sql)) {
+            return sessions.find((s) => s.token_hash === args[0]) || null;
+          }
+          if (/FROM feedback_items WHERE tracking_code = \?/i.test(sql)) {
+            return rows.find((r) => r.tracking_code === args[0]) || null;
+          }
           if (/WHERE id = \?/i.test(sql)) {
             return rows.find((r) => r.id === args[0]) || null;
           }
           return rows[0] || null;
         },
         async all() {
+          if (/^PRAGMA table_info/i.test(sql)) {
+            return { results: [] };
+          }
+          if (/FROM feedback_items WHERE user_id = \?/i.test(sql) && !/ORDER BY/i.test(sql)) {
+            return { results: rows.filter((r) => r.user_id === args[0]) };
+          }
           let filtered = [...rows];
           let argIdx = 0;
+          if (/user_id = \?/i.test(sql)) {
+            const val = args[argIdx++];
+            filtered = filtered.filter((r) => r.user_id === val);
+          }
           if (/type = \?/i.test(sql)) {
             const val = args[argIdx++];
             filtered = filtered.filter((r) => r.type === val);
@@ -239,4 +310,150 @@ test("developer login issues signed HttpOnly cookie and gates PATCH/DELETE revie
   );
   assert.equal(delRes.status, 200);
   assert.equal(env.FEEDBACK_BUCKET.store.size, 0);
+});
+
+test("user registration, optional anonymous submission claim, and developer update unread tracking", async () => {
+  const env = {
+    ADMIN_PASSWORD: "dev-password-123",
+    DB: createMockD1(),
+    FEEDBACK_BUCKET: createMockR2()
+  };
+
+  // 1. Anonymous user submits a feature request without logging in
+  const anonRes = await handleFeedbackApi(
+    new Request("https://straa.cn/api/feedback", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        type: "feature",
+        pluginId: "wechatstyle",
+        title: "支持自定义底栏模糊强度",
+        description: "希望能手动调节底栏液态玻璃的透明度和模糊半径。"
+      })
+    }),
+    env
+  );
+  assert.equal(anonRes.status, 201);
+  const anonJson = await anonRes.json();
+  const anonItem = anonJson.item;
+  assert.match(anonItem.trackingCode, /^NL-[A-Z0-9]{6}$/);
+  assert.equal(anonItem.authorName, "匿名用户");
+
+  // 2. Public lookup by tracking code works without login
+  const trackRes = await handleFeedbackApi(
+    new Request(`https://straa.cn/api/feedback/track?code=${anonItem.trackingCode}`),
+    env
+  );
+  assert.equal(trackRes.status, 200);
+  const trackJson = await trackRes.json();
+  assert.equal(trackJson.item.id, anonItem.id);
+
+  // 3. User registers and claims the anonymous submission automatically
+  const regRes = await handleUserAuth(
+    new Request("https://straa.cn/api/auth/register", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        username: "alice",
+        displayName: "Alice",
+        password: "user-pass-123",
+        claimTrackingCodes: [anonItem.trackingCode]
+      })
+    }),
+    env
+  );
+  assert.equal(regRes.status, 201);
+  const regJson = await regRes.json();
+  assert.equal(regJson.user.username, "alice");
+  assert.equal(regJson.claimedCount, 1);
+  const userCookie = (regRes.headers.get("set-cookie") || "").split(";")[0];
+  assert.match(userCookie, /^naloia_user=/);
+
+  // 4. Developer logs in and updates status + reply on the claimed item
+  const adminLogin = await handleAdminAuth(
+    new Request("https://straa.cn/api/admin/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ password: "dev-password-123" })
+    }),
+    env
+  );
+  const adminCookie = (adminLogin.headers.get("set-cookie") || "").split(";")[0];
+
+  const patchRes = await handleFeedbackApi(
+    new Request(`https://straa.cn/api/feedback/${anonItem.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie: adminCookie },
+      body: JSON.stringify({ status: "in_progress", devNote: "已在 test 分支开始适配" })
+    }),
+    env
+  );
+  assert.equal(patchRes.status, 200);
+
+  // 5. Logged-in user fetches their submissions and sees unread update notification
+  const mineRes = await handleFeedbackApi(
+    new Request("https://straa.cn/api/feedback?scope=mine", {
+      headers: { cookie: userCookie }
+    }),
+    env
+  );
+  assert.equal(mineRes.status, 200);
+  const mineJson = await mineRes.json();
+  assert.equal(mineJson.user.username, "alice");
+  assert.equal(mineJson.myStats.total, 1);
+  assert.equal(mineJson.myStats.unread, 1);
+  assert.equal(mineJson.items.length, 1);
+  assert.equal(mineJson.items[0].isMine, true);
+  assert.equal(mineJson.items[0].hasUpdate, true);
+  assert.equal(mineJson.items[0].status, "in_progress");
+
+  // 6. User opens item / marks it seen -> unread becomes 0
+  const seenRes = await handleFeedbackApi(
+    new Request(`https://straa.cn/api/feedback/${anonItem.id}/seen`, {
+      method: "POST",
+      headers: { cookie: userCookie }
+    }),
+    env
+  );
+  assert.equal(seenRes.status, 200);
+
+  const afterSeenRes = await handleFeedbackApi(
+    new Request("https://straa.cn/api/feedback?scope=mine", {
+      headers: { cookie: userCookie }
+    }),
+    env
+  );
+  const afterSeenJson = await afterSeenRes.json();
+  assert.equal(afterSeenJson.myStats.unread, 0);
+  assert.equal(afterSeenJson.items[0].hasUpdate, false);
+
+  // 7. Logout clears session and wrong password fails
+  const logoutRes = await handleUserAuth(
+    new Request("https://straa.cn/api/auth/logout", {
+      method: "POST",
+      headers: { cookie: userCookie }
+    }),
+    env
+  );
+  assert.equal(logoutRes.status, 200);
+
+  const badLogin = await handleUserAuth(
+    new Request("https://straa.cn/api/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "alice", password: "wrong-password" })
+    }),
+    env
+  );
+  assert.equal(badLogin.status, 401);
+
+  const goodLogin = await handleUserAuth(
+    new Request("https://straa.cn/api/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "alice", password: "user-pass-123" })
+    }),
+    env
+  );
+  assert.equal(goodLogin.status, 200);
 });
