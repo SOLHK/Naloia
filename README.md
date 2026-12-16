@@ -23,6 +23,19 @@ Naloia iOS 插件官方发布站，托管于 Cloudflare Workers（Static Assets 
   - `GET /download/:plugin/:tag/:filename`：严格白名单校验并流式代理 Release 安装包下载。
   - `GET /download-artifact/:plugin/:artifactId/:filename`：配置只读 `GITHUB_TOKEN` Secret（含 `actions:read`）后，支持直接代理下载 `test` 分支最新 Actions 产物（如 `WeChatStyle 1.8.0`）。
 
+- **反馈与功能需求看板**（[src/feedback.js](src/feedback.js)、[migrations/0001_feedback.sql](migrations/0001_feedback.sql)）：
+  - 普通用户免登录即可提交 **Bug 反馈**（支持拖拽上传截图、MP4/MOV 录屏视频、`.log`/`.ips`/`.crash`/`.zip` 日志，单个 ≤ 25 MB，最多 6 个）或 **功能需求**。
+  - 开发者使用 `ADMIN_PASSWORD` 口令登录（HMAC-SHA256 签名 `HttpOnly` Cookie），可在看板与详情抽屉中直接审核状态（待审核 / 已采纳·计划开发 / 开发中 / 已修复 / 不予开发）、填写公开开发者回复或删除记录（自动清理 R2 附件）。
+  - 附件接口 `GET /api/feedback/media/*` 原生支持 HTTP Range（`206 Partial Content`），iOS Safari / 桌面浏览器可直接流畅播放上传的视频录屏。
+
+## Cloudflare 绑定配置（启用反馈与附件上传）
+
+在 Cloudflare Dashboard → **Workers 和 Pages → `naloia` → 设置** 中配置以下三项（无需手动建表，首次访问自动初始化 D1 表结构）：
+
+1. **绑定 → 添加 → D1 数据库**：变量名填 `DB`，关联新建的 D1 数据库（如 `naloia-feedback`）。
+2. **绑定 → 添加 → R2 存储桶**：变量名填 `FEEDBACK_BUCKET`，关联新建的 R2 存储桶（如 `naloia-uploads`）。
+3. **变量和机密 → 添加 → 机密（Secret）**：名称填 `ADMIN_PASSWORD`，值填你自己的开发者审核口令。
+
 ## 本地测试与部署
 
 ```bash

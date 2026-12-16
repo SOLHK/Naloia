@@ -36,6 +36,7 @@
 
         <nav class="topbar__nav" aria-label="主导航">
           <a class="topbar__link" href="#plugins">插件下载</a>
+          <a class="topbar__link" href="#feedback">反馈与需求</a>
           <a class="topbar__link" href="#install">安装说明</a>
           <a class="topbar__link" href="#community">频道与群</a>
         </nav>
@@ -365,6 +366,63 @@
         </div>
       </section>
 
+      <section class="section" id="feedback" aria-labelledby="feedback-heading">
+        <div class="container">
+          <div class="section__header">
+            <div>
+              <h2 class="section__title" id="feedback-heading">反馈与功能需求</h2>
+              <p class="section__desc">
+                免登录提交插件 Bug（支持截图、录屏视频与日志文件）或新功能建议，开发者审核后公开开发进度。
+              </p>
+            </div>
+            <div class="section__actions">
+              <button class="btn btn--primary btn--sm" type="button" id="open-bug-btn">
+                提交 Bug
+              </button>
+              <button class="btn btn--sm" type="button" id="open-feature-btn">
+                提交功能需求
+              </button>
+              <button class="btn btn--sm btn--soft" type="button" id="admin-auth-btn">
+                开发者登录
+              </button>
+            </div>
+          </div>
+
+          <div class="feedback-toolbar">
+            <div class="segmented" role="group" aria-label="按反馈类型筛选" id="feedback-type-segmented">
+              <div class="segmented__indicator" id="feedback-type-indicator" aria-hidden="true"></div>
+              <button class="segmented__btn" type="button" data-fb-type="all" aria-pressed="true">全部</button>
+              <button class="segmented__btn" type="button" data-fb-type="bug" aria-pressed="false">Bug 反馈</button>
+              <button class="segmented__btn" type="button" data-fb-type="feature" aria-pressed="false">功能需求</button>
+            </div>
+
+            <div class="feedback-filters">
+              <select class="select-compact" id="feedback-plugin-filter" aria-label="按插件筛选">
+                <option value="all">全部插件</option>
+                <option value="fanqiex">FanqieX · 番茄小说</option>
+                <option value="honggo">Honggo · 红果短剧</option>
+                <option value="dye">Dye · 抖音</option>
+                <option value="wechatstyle">WeChatStyle · 微信</option>
+                <option value="general">官网 / 其他</option>
+              </select>
+
+              <select class="select-compact" id="feedback-status-filter" aria-label="按审核状态筛选">
+                <option value="all">全部状态</option>
+                <option value="pending">待审核</option>
+                <option value="planned">计划开发</option>
+                <option value="in_progress">开发中</option>
+                <option value="completed">已修复 / 已上线</option>
+                <option value="declined">不予开发</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="feedback-grid" id="feedback-grid">
+            <div class="feedback-empty">正在加载反馈与需求看板…</div>
+          </div>
+        </div>
+      </section>
+
       <section class="section" id="install" aria-labelledby="install-heading">
         <div class="container">
           <div class="section__header">
@@ -512,6 +570,190 @@
         <div class="sheet__body" id="sheet-body"></div>
 
         <div class="sheet__footer" id="sheet-footer"></div>
+      </div>
+    </div>
+
+    <!-- Feedback Submit Sheet (Bug Report / Feature Request + File/Video/Screenshot Upload) -->
+    <div
+      class="overlay-root"
+      id="feedback-submit-root"
+      data-open="false"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="fb-submit-title"
+      aria-hidden="true"
+    >
+      <div class="overlay-backdrop" id="fb-submit-backdrop"></div>
+      <div class="sheet" id="fb-submit-sheet" tabindex="-1">
+        <div class="sheet__grabber" aria-hidden="true"></div>
+        <div class="sheet__header">
+          <div>
+            <h3 class="plugin-card__name" id="fb-submit-title">提交 Bug 反馈</h3>
+            <div class="plugin-card__host" id="fb-submit-subtitle">无需登录，可直接附带截图、录屏视频或日志文件</div>
+          </div>
+          <button
+            class="icon-btn icon-btn--ghost"
+            type="button"
+            id="fb-submit-close-btn"
+            aria-label="关闭提交面板"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <form class="sheet__body form-stack" id="fb-submit-form" novalidate>
+          <div class="segmented" role="group" aria-label="选择提交类型" id="fb-form-type-seg">
+            <div class="segmented__indicator" id="fb-form-type-indicator" aria-hidden="true"></div>
+            <button class="segmented__btn" type="button" data-submit-type="bug" aria-pressed="true">Bug 反馈</button>
+            <button class="segmented__btn" type="button" data-submit-type="feature" aria-pressed="false">功能需求</button>
+          </div>
+
+          <!-- Honeypot -->
+          <input type="text" name="website" tabindex="-1" autocomplete="off" class="sr-only" aria-hidden="true" />
+
+          <div class="form-row-2">
+            <label class="field">
+              <span class="field__label">所属插件 *</span>
+              <select class="select-control" id="fb-plugin" name="pluginId" required>
+                <option value="fanqiex">FanqieX · 番茄小说</option>
+                <option value="honggo">Honggo · 红果短剧</option>
+                <option value="dye">Dye · 抖音</option>
+                <option value="wechatstyle">WeChatStyle · 微信</option>
+                <option value="general">官网 / 其他</option>
+              </select>
+            </label>
+
+            <label class="field" id="fb-version-field">
+              <span class="field__label">插件版本（选填）</span>
+              <input class="input-control" id="fb-version" name="pluginVersion" type="text" maxlength="60" placeholder="例如 v1.8.7-test" />
+            </label>
+          </div>
+
+          <label class="field" id="fb-env-field">
+            <span class="field__label">系统与环境（选填）</span>
+            <input class="input-control" id="fb-env" name="deviceEnv" type="text" maxlength="120" placeholder="例如 iOS 26.2 · 巨魔注入 / Rootless" />
+          </label>
+
+          <label class="field">
+            <span class="field__label" id="fb-title-label">问题标题 *</span>
+            <input class="input-control" id="fb-title" name="title" type="text" required minlength="2" maxlength="120" placeholder="一句话概括遇到的 Bug" />
+          </label>
+
+          <label class="field">
+            <span class="field__label" id="fb-desc-label">复现步骤与详细描述 *</span>
+            <textarea class="textarea-control" id="fb-desc" name="description" required minlength="4" maxlength="4000" placeholder="请描述触发条件、具体现象以及是否必现…"></textarea>
+          </label>
+
+          <div class="field">
+            <span class="field__label">附件上传（截图 / 录屏视频 / 日志文件）</span>
+            <div class="dropzone" id="fb-dropzone" role="button" tabindex="0" aria-label="点击或拖拽上传附件">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="17 8 12 3 7 8" />
+                <line x1="12" x2="12" y1="3" y2="15" />
+              </svg>
+              <span class="dropzone__title">点击选择或拖拽文件到此处</span>
+              <span class="dropzone__sub">支持 PNG/JPG/WebP、MP4/MOV 录屏、LOG/IPS/CRASH/ZIP（单个 ≤ 25 MB，最多 6 个）</span>
+              <input
+                type="file"
+                id="fb-file-input"
+                multiple
+                accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/quicktime,video/webm,.log,.txt,.json,.ips,.crash,.zip,.plist"
+                hidden
+              />
+            </div>
+            <div class="upload-list" id="fb-upload-list"></div>
+          </div>
+
+          <label class="field">
+            <span class="field__label">联系方式（选填，便于沟通复现）</span>
+            <input class="input-control" id="fb-contact" name="contact" type="text" maxlength="80" placeholder="Telegram @用户名 或昵称" />
+          </label>
+
+          <div class="plugin-card__actions">
+            <button class="btn btn--primary" type="submit" id="fb-submit-btn">提交到反馈看板</button>
+            <button class="btn" type="button" id="fb-cancel-btn">取消</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Feedback Detail & Developer Review Sheet -->
+    <div
+      class="overlay-root"
+      id="feedback-detail-root"
+      data-open="false"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="fb-detail-title"
+      aria-hidden="true"
+    >
+      <div class="overlay-backdrop" id="fb-detail-backdrop"></div>
+      <div class="sheet" id="fb-detail-sheet" tabindex="-1">
+        <div class="sheet__grabber" aria-hidden="true"></div>
+        <div class="sheet__header">
+          <div>
+            <h3 class="plugin-card__name" id="fb-detail-title">反馈详情</h3>
+            <div class="plugin-card__host" id="fb-detail-subtitle"></div>
+          </div>
+          <button
+            class="icon-btn icon-btn--ghost"
+            type="button"
+            id="fb-detail-close-btn"
+            aria-label="关闭反馈详情"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+        <div class="sheet__body" id="fb-detail-body"></div>
+        <div class="sheet__footer" id="fb-detail-footer"></div>
+      </div>
+    </div>
+
+    <!-- Developer Login Dialog -->
+    <div
+      class="cmd-root"
+      id="admin-login-root"
+      data-open="false"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="admin-login-title"
+      aria-hidden="true"
+    >
+      <div class="overlay-backdrop" id="admin-login-backdrop"></div>
+      <div class="cmd-dialog">
+        <div class="sheet__header">
+          <div>
+            <h3 class="plugin-card__name" id="admin-login-title">开发者验证</h3>
+            <div class="plugin-card__host">输入 Cloudflare 配置的 ADMIN_PASSWORD 解锁审核权限</div>
+          </div>
+          <button class="icon-btn icon-btn--ghost" type="button" id="admin-login-close-btn" aria-label="关闭登录弹窗">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+        <form class="admin-login-body" id="admin-login-form">
+          <label class="field">
+            <span class="field__label">开发者口令</span>
+            <input
+              class="input-control"
+              id="admin-password-input"
+              type="password"
+              autocomplete="current-password"
+              required
+              placeholder="请输入 ADMIN_PASSWORD"
+            />
+          </label>
+          <div class="plugin-card__actions">
+            <button class="btn btn--primary" type="submit" id="admin-login-submit">验证并进入开发者模式</button>
+            <button class="btn" type="button" id="admin-login-cancel">取消</button>
+          </div>
+        </form>
       </div>
     </div>
 

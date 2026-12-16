@@ -8,7 +8,37 @@ const state = {
   cmdQuery: "",
   cmdIndex: 0,
   toastCounter: 0,
-  toastTimer: null
+  toastTimer: null,
+  // Feedback & Developer Review state
+  isAdmin: false,
+  feedbackConfigured: true,
+  feedbackStorage: { db: true, r2: true, admin: true },
+  feedbackItems: [],
+  feedbackTypeFilter: "all",
+  feedbackPluginFilter: "all",
+  feedbackStatusFilter: "all",
+  submitOpen: false,
+  submitType: "bug",
+  pendingAttachments: [],
+  uploadingCount: 0,
+  activeFeedbackId: null,
+  adminLoginOpen: false
+};
+
+const PLUGIN_LABELS = {
+  fanqiex: "FanqieX",
+  honggo: "Honggo",
+  dye: "Dye",
+  wechatstyle: "WeChatStyle",
+  general: "官网 / 其他"
+};
+
+const STATUS_META = {
+  pending: { label: "待审核", cls: "fb-status--pending" },
+  planned: { label: "已采纳 · 计划开发", cls: "fb-status--planned" },
+  in_progress: { label: "开发中", cls: "fb-status--in_progress" },
+  completed: { label: "已修复 / 已上线", cls: "fb-status--completed" },
+  declined: { label: "不予开发", cls: "fb-status--declined" }
 };
 
 const ICON_SVG = {
@@ -126,14 +156,34 @@ function initThemeToggle() {
 /* ==========================================================================
    Sliding Segmented Control (Channel: test vs stable)
    ========================================================================== */
-function updateSegmentIndicator() {
-  const seg = document.getElementById("channel-segmented");
-  const indicator = document.getElementById("channel-indicator");
+function hasAnyOpenOverlay() {
+  return Boolean(
+    state.activeSheetPluginId ||
+      state.cmdOpen ||
+      state.submitOpen ||
+      state.activeFeedbackId ||
+      state.adminLoginOpen
+  );
+}
+
+function syncBodyOverlayLock() {
+  document.body.classList.toggle("overlay-locked", hasAnyOpenOverlay());
+}
+
+function updateGenericSegmentIndicator(containerId, indicatorId) {
+  const seg = document.getElementById(containerId);
+  const indicator = document.getElementById(indicatorId);
   if (!seg || !indicator) return;
   const activeBtn = seg.querySelector('.segmented__btn[aria-pressed="true"]');
   if (!activeBtn) return;
   indicator.style.width = `${activeBtn.offsetWidth}px`;
   indicator.style.transform = `translateX(${activeBtn.offsetLeft}px)`;
+}
+
+function updateSegmentIndicator() {
+  updateGenericSegmentIndicator("channel-segmented", "channel-indicator");
+  updateGenericSegmentIndicator("feedback-type-segmented", "feedback-type-indicator");
+  updateGenericSegmentIndicator("fb-form-type-seg", "fb-form-type-indicator");
 }
 
 function setChannel(nextChannel) {
@@ -683,6 +733,37 @@ function buildCommandItems(query) {
 
   const actions = [
     {
+      group: "反馈与需求",
+      title: "提交 Bug 反馈（支持截图/视频/日志）",
+      sub: "打开反馈提交抽屉",
+      keywords: "bug 反馈 报错 问题 上传 截图 视频 日志",
+      action: () => {
+        closeCommandPalette();
+        openFeedbackSubmit("bug");
+      }
+    },
+    {
+      group: "反馈与需求",
+      title: "提交新功能需求",
+      sub: "提交给开发者审核排期",
+      keywords: "feature 需求 建议 新功能",
+      action: () => {
+        closeCommandPalette();
+        openFeedbackSubmit("feature");
+      }
+    },
+    {
+      group: "反馈与需求",
+      title: state.isAdmin ? "退出开发者模式" : "开发者登录（审核反馈）",
+      sub: state.isAdmin ? "当前已登录开发者身份" : "输入 ADMIN_PASSWORD 解锁审核",
+      keywords: "admin dev 开发者 登录 审核",
+      action: () => {
+        closeCommandPalette();
+        if (state.isAdmin) logoutAdmin();
+        else openAdminLogin();
+      }
+    },
+    {
       group: "快捷操作",
       title: "切换到 Test 最新版通道",
       sub: "优先显示 GitHub test 分支最新构建",
@@ -874,6 +955,15 @@ function initCommandPalette() {
       if (state.cmdOpen) {
         e.preventDefault();
         closeCommandPalette();
+      } else if (state.adminLoginOpen) {
+        e.preventDefault();
+        closeAdminLogin();
+      } else if (state.submitOpen) {
+        e.preventDefault();
+        closeFeedbackSubmit();
+      } else if (state.activeFeedbackId) {
+        e.preventDefault();
+        closeFeedbackDetail();
       } else if (state.activeSheetPluginId) {
         e.preventDefault();
         closeDetailSheet();
@@ -945,10 +1035,886 @@ async function syncReleases(forceRefresh = false) {
   }
 }
 
+/* ==========================================================================
+   Feedback Board, Uploads & Developer Review
+   ========================================================================== */
+function updateAdminButtonUI() {
+  const btn = document.getElementById("admin-auth-btn");
+  if (!btn) return;
+  if (state.isAdmin) {
+    btn.className = "admin-pill";
+    btn.textContent = "开发者已登录 · 退出";
+  } else {
+    btn.className = "btn btn--sm btn--soft";
+    btn.textContent = "开发者登录";
+  }
+}
+
+function renderFeedbackGrid() {
+  const grid = document.getElementById("feedback-grid");
+  if (!grid) return;
+
+  if (!state.feedbackConfigured) {
+    grid.replaceChildren(
+      el("div", { className: "feedback-empty" }, [
+        el("strong", { textContent: "反馈看板等待初始化存储绑定" }),
+        el("span", {
+          textContent: "请先在 Cloudflare Workers 的「设置 → 绑定」中挂载 D1 数据库（变量名 DB）和 R2 存储桶（变量名 FEEDBACK_BUCKET），刷新即可启用提交与附件上传。"
+        })
+      ])
+    );
+    return;
+  }
+
+  const items = state.feedbackItems;
+  if (!items || items.length === 0) {
+    grid.replaceChildren(
+      el("div", { className: "feedback-empty" }, [
+        el("span", { textContent: "当前筛选条件下还没有反馈或需求记录。" }),
+        el("div", { className: "section__actions" }, [
+          el("button", {
+            className: "btn btn--primary btn--sm",
+            type: "button",
+            textContent: "提交第一条 Bug",
+            onClick: () => openFeedbackSubmit("bug")
+          }),
+          el("button", {
+            className: "btn btn--sm",
+            type: "button",
+            textContent: "提交功能需求",
+            onClick: () => openFeedbackSubmit("feature")
+          })
+        ])
+      ])
+    );
+    return;
+  }
+
+  grid.replaceChildren(
+    ...items.map((item) => {
+      const statusMeta = STATUS_META[item.status] || STATUS_META.pending;
+      const pluginLabel = PLUGIN_LABELS[item.pluginId] || item.pluginId;
+      const isBug = item.type === "bug";
+
+      const head = el("div", { className: "feedback-card__head" }, [
+        el("div", { className: "feedback-card__badges" }, [
+          el("span", {
+            className: isBug ? "fb-badge fb-badge--bug" : "fb-badge fb-badge--feature",
+            textContent: isBug ? "Bug" : "功能需求"
+          }),
+          el("span", { className: "fb-badge fb-badge--plugin", textContent: pluginLabel }),
+          el("span", { className: `fb-badge ${statusMeta.cls}`, textContent: statusMeta.label })
+        ]),
+        el("span", { className: "plugin-card__date", textContent: formatDate(item.createdAt) })
+      ]);
+
+      const metaParts = [];
+      if (item.pluginVersion) metaParts.push(item.pluginVersion);
+      if (item.deviceEnv) metaParts.push(item.deviceEnv);
+      const metaRow =
+        metaParts.length > 0
+          ? el("div", { className: "feedback-card__meta", textContent: metaParts.join(" · ") })
+          : null;
+
+      let thumbsRow = null;
+      if (Array.isArray(item.attachments) && item.attachments.length > 0) {
+        const thumbNodes = [];
+        for (const att of item.attachments.slice(0, 4)) {
+          if (att.kind === "image") {
+            thumbNodes.push(
+              el("img", {
+                className: "thumb-img",
+                src: att.url,
+                alt: att.name,
+                loading: "lazy"
+              })
+            );
+          } else if (att.kind === "video") {
+            thumbNodes.push(
+              el("span", { className: "thumb-chip", textContent: `视频 · ${att.name}` })
+            );
+          } else {
+            thumbNodes.push(
+              el("span", { className: "thumb-chip", textContent: `文件 · ${att.name}` })
+            );
+          }
+        }
+        if (item.attachments.length > 4) {
+          thumbNodes.push(
+            el("span", { className: "thumb-chip", textContent: `+${item.attachments.length - 4}` })
+          );
+        }
+        thumbsRow = el("div", { className: "feedback-card__thumbs" }, thumbNodes);
+      }
+
+      const replyBox = item.devNote
+        ? el("div", { className: "dev-reply-box" }, [
+            el("span", { className: "dev-reply-box__label", textContent: "开发者回复" }),
+            el("span", { textContent: item.devNote })
+          ])
+        : null;
+
+      const panel = el("div", { className: "frame__panel" }, [
+        head,
+        el("h3", { className: "feedback-card__title", textContent: item.title }),
+        el("p", { className: "feedback-card__desc", textContent: item.description }),
+        metaRow,
+        thumbsRow,
+        replyBox
+      ]);
+
+      const footer = el("div", { className: "frame__footer" }, [
+        el("span", {
+          textContent:
+            item.attachments && item.attachments.length > 0
+              ? `附带 ${item.attachments.length} 个附件`
+              : "点击查看详情"
+        }),
+        el("span", {
+          className: "inline-link",
+          textContent: state.isAdmin ? "审核与回复" : "查看详情"
+        })
+      ]);
+
+      return el(
+        "article",
+        {
+          className: "frame feedback-card",
+          tabindex: "0",
+          role: "button",
+          "aria-label": `查看${isBug ? "Bug" : "需求"}：${item.title}`,
+          onClick: () => openFeedbackDetail(item.id),
+          onKeydown: (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              openFeedbackDetail(item.id);
+            }
+          }
+        },
+        [panel, footer]
+      );
+    })
+  );
+}
+
+async function fetchFeedbackList() {
+  try {
+    const params = new URLSearchParams();
+    if (state.feedbackTypeFilter !== "all") params.set("type", state.feedbackTypeFilter);
+    if (state.feedbackPluginFilter !== "all") params.set("plugin", state.feedbackPluginFilter);
+    if (state.feedbackStatusFilter !== "all") params.set("status", state.feedbackStatusFilter);
+
+    const qs = params.toString();
+    const res = await fetch(qs ? `/api/feedback?${qs}` : "/api/feedback", {
+      headers: { accept: "application/json" }
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+
+    state.feedbackConfigured = Boolean(data.configured);
+    state.feedbackStorage = data.storage || { db: false, r2: false, admin: false };
+    state.isAdmin = Boolean(data.isAdmin);
+    state.feedbackItems = Array.isArray(data.items) ? data.items : [];
+
+    updateAdminButtonUI();
+    renderFeedbackGrid();
+    if (state.activeFeedbackId) {
+      const stillExists = state.feedbackItems.some((i) => i.id === state.activeFeedbackId);
+      if (stillExists) renderFeedbackDetail();
+      else closeFeedbackDetail();
+    }
+  } catch {
+    const grid = document.getElementById("feedback-grid");
+    if (grid) {
+      grid.replaceChildren(
+        el("div", { className: "feedback-empty", textContent: "加载反馈列表失败，请稍后刷新重试。" })
+      );
+    }
+  }
+}
+
+/* --- Submission Sheet --- */
+function setSubmitType(type) {
+  state.submitType = type === "feature" ? "feature" : "bug";
+  const isBug = state.submitType === "bug";
+
+  const seg = document.getElementById("fb-form-type-seg");
+  if (seg) {
+    for (const btn of seg.querySelectorAll("button[data-submit-type]")) {
+      btn.setAttribute("aria-pressed", btn.getAttribute("data-submit-type") === state.submitType ? "true" : "false");
+    }
+  }
+  requestAnimationFrame(() => updateGenericSegmentIndicator("fb-form-type-seg", "fb-form-type-indicator"));
+
+  const titleHeading = document.getElementById("fb-submit-title");
+  const titleLabel = document.getElementById("fb-title-label");
+  const titleInput = document.getElementById("fb-title");
+  const descLabel = document.getElementById("fb-desc-label");
+  const descInput = document.getElementById("fb-desc");
+  const envField = document.getElementById("fb-env-field");
+  const verField = document.getElementById("fb-version-field");
+
+  if (titleHeading) titleHeading.textContent = isBug ? "提交 Bug 反馈" : "提交功能需求";
+  if (titleLabel) titleLabel.textContent = isBug ? "问题标题 *" : "需求标题 *";
+  if (titleInput) titleInput.placeholder = isBug ? "一句话概括遇到的 Bug" : "一句话概括希望新增或优化的功能";
+  if (descLabel) descLabel.textContent = isBug ? "复现步骤与详细描述 *" : "使用场景与期望效果 *";
+  if (descInput) {
+    descInput.placeholder = isBug
+      ? "请描述触发条件、具体现象以及是否必现…"
+      : "请描述你希望解决什么场景，以及期望的交互效果…";
+  }
+  if (envField) envField.hidden = !isBug;
+  if (verField) verField.hidden = !isBug;
+}
+
+function renderPendingUploads() {
+  const list = document.getElementById("fb-upload-list");
+  if (!list) return;
+  if (state.pendingAttachments.length === 0 && state.uploadingCount === 0) {
+    list.replaceChildren();
+    return;
+  }
+
+  const nodes = state.pendingAttachments.map((att, idx) => {
+    const leftChildren = [];
+    if (att.kind === "image") {
+      leftChildren.push(el("img", { className: "upload-item__thumb", src: att.url, alt: att.name }));
+    }
+    leftChildren.push(
+      el("div", { style: "min-width:0" }, [
+        el("div", { className: "upload-item__name", textContent: att.name }),
+        el("div", {
+          className: "upload-item__meta",
+          textContent: `${att.kind === "image" ? "截图" : att.kind === "video" ? "视频" : "文件"} · ${formatBytes(att.size)}`
+        })
+      ])
+    );
+
+    return el("div", { className: "upload-item" }, [
+      el("div", { className: "upload-item__left" }, leftChildren),
+      el("button", {
+        className: "icon-btn icon-btn--ghost",
+        type: "button",
+        "aria-label": `移除 ${att.name}`,
+        textContent: "×",
+        onClick: () => {
+          state.pendingAttachments.splice(idx, 1);
+          renderPendingUploads();
+        }
+      })
+    ]);
+  });
+
+  if (state.uploadingCount > 0) {
+    nodes.push(
+      el("div", { className: "upload-item" }, [
+        el("span", { textContent: `正在上传 ${state.uploadingCount} 个附件…` })
+      ])
+    );
+  }
+
+  list.replaceChildren(...nodes);
+}
+
+async function handleSelectedFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (files.length === 0) return;
+
+  const remaining = 6 - state.pendingAttachments.length - state.uploadingCount;
+  if (remaining <= 0) {
+    showToast("最多只能上传 6 个附件");
+    return;
+  }
+
+  const batch = files.slice(0, remaining);
+  for (const file of batch) {
+    if (file.size > 25 * 1024 * 1024) {
+      showToast(`${file.name} 超过 25 MB 限制`);
+      continue;
+    }
+
+    state.uploadingCount += 1;
+    renderPendingUploads();
+
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch("/api/feedback/upload", { method: "POST", body: fd });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || `上传失败 (${res.status})`);
+      }
+      state.pendingAttachments.push(data.attachment);
+    } catch (err) {
+      showToast(err.message || "附件上传失败");
+    } finally {
+      state.uploadingCount = Math.max(0, state.uploadingCount - 1);
+      renderPendingUploads();
+    }
+  }
+}
+
+function openFeedbackSubmit(type = "bug") {
+  state.previousFocusEl = document.activeElement;
+  state.submitOpen = true;
+  setSubmitType(type);
+  renderPendingUploads();
+
+  const root = document.getElementById("feedback-submit-root");
+  const sheet = document.getElementById("fb-submit-sheet");
+  if (root) {
+    root.setAttribute("data-open", "true");
+    root.setAttribute("aria-hidden", "false");
+  }
+  syncBodyOverlayLock();
+  if (sheet) {
+    requestAnimationFrame(() => {
+      updateGenericSegmentIndicator("fb-form-type-seg", "fb-form-type-indicator");
+      const titleInput = document.getElementById("fb-title");
+      if (titleInput) titleInput.focus();
+      else sheet.focus();
+    });
+  }
+}
+
+function closeFeedbackSubmit() {
+  const root = document.getElementById("feedback-submit-root");
+  if (!root || !state.submitOpen) return;
+  state.submitOpen = false;
+  root.setAttribute("data-open", "false");
+  root.setAttribute("aria-hidden", "true");
+  syncBodyOverlayLock();
+  if (state.previousFocusEl && typeof state.previousFocusEl.focus === "function") {
+    state.previousFocusEl.focus();
+  }
+}
+
+/* --- Feedback Detail & Developer Review Sheet --- */
+function renderFeedbackDetail() {
+  const item = state.feedbackItems.find((i) => i.id === state.activeFeedbackId);
+  if (!item) return;
+
+  const statusMeta = STATUS_META[item.status] || STATUS_META.pending;
+  const pluginLabel = PLUGIN_LABELS[item.pluginId] || item.pluginId;
+  const isBug = item.type === "bug";
+
+  const titleEl = document.getElementById("fb-detail-title");
+  const subEl = document.getElementById("fb-detail-subtitle");
+  const bodyEl = document.getElementById("fb-detail-body");
+  const footerEl = document.getElementById("fb-detail-footer");
+
+  if (titleEl) titleEl.textContent = item.title;
+  if (subEl) {
+    const parts = [isBug ? "Bug 反馈" : "功能需求", pluginLabel, formatDate(item.createdAt)];
+    if (item.pluginVersion) parts.push(item.pluginVersion);
+    subEl.textContent = parts.join(" · ");
+  }
+
+  const sections = [];
+
+  // Status & Environment metadata row
+  const badgeRow = el("div", { className: "feedback-card__badges" }, [
+    el("span", {
+      className: isBug ? "fb-badge fb-badge--bug" : "fb-badge fb-badge--feature",
+      textContent: isBug ? "Bug" : "功能需求"
+    }),
+    el("span", { className: "fb-badge fb-badge--plugin", textContent: pluginLabel }),
+    el("span", { className: `fb-badge ${statusMeta.cls}`, textContent: statusMeta.label })
+  ]);
+
+  const envLine = [item.deviceEnv, item.contact ? `联系：${item.contact}` : ""].filter(Boolean).join(" · ");
+  sections.push(
+    el("div", { className: "form-stack", style: "gap: 10px" }, [
+      badgeRow,
+      envLine ? el("div", { className: "feedback-card__meta", textContent: envLine }) : null
+    ])
+  );
+
+  // Description
+  sections.push(
+    el("div", {}, [
+      el("div", { className: "sheet-section__head" }, [
+        el("span", { className: "sheet-section__label", textContent: isBug ? "问题描述与复现" : "需求详情" })
+      ]),
+      renderReleaseNotes(item.description)
+    ])
+  );
+
+  // Attachments (Images, Videos, Downloadable Files)
+  if (Array.isArray(item.attachments) && item.attachments.length > 0) {
+    const galleryItems = [];
+    const fileRows = [];
+
+    for (const att of item.attachments) {
+      if (att.kind === "image") {
+        galleryItems.push(
+          el("figure", { className: "media-figure" }, [
+            el("a", { href: att.url, target: "_blank", rel: "noopener noreferrer" }, [
+              el("img", { src: att.url, alt: att.name })
+            ]),
+            el("figcaption", {}, [
+              el("span", { className: "mono", textContent: att.name }),
+              el("a", {
+                className: "inline-link",
+                href: att.url,
+                target: "_blank",
+                rel: "noopener noreferrer",
+                textContent: `原图 · ${formatBytes(att.size)}`
+              })
+            ])
+          ])
+        );
+      } else if (att.kind === "video") {
+        galleryItems.push(
+          el("figure", { className: "media-figure" }, [
+            el("video", { src: att.url, controls: "", playsinline: "", preload: "metadata" }),
+            el("figcaption", {}, [
+              el("span", { className: "mono", textContent: att.name }),
+              el("a", {
+                className: "inline-link",
+                href: att.url,
+                download: att.name,
+                textContent: `下载视频 · ${formatBytes(att.size)}`
+              })
+            ])
+          ])
+        );
+      } else {
+        fileRows.push(
+          el("div", { className: "asset-row" }, [
+            el("div", { className: "asset-row__info" }, [
+              el("span", { className: "asset-row__name", textContent: att.name }),
+              el("span", { className: "asset-row__meta", textContent: `日志文件 · ${formatBytes(att.size)}` })
+            ]),
+            el("div", { className: "asset-row__actions" }, [
+              el("a", { className: "btn btn--sm", href: att.url, download: att.name, textContent: "下载" })
+            ])
+          ])
+        );
+      }
+    }
+
+    const attChildren = [];
+    if (galleryItems.length > 0) {
+      attChildren.push(el("div", { className: "media-gallery" }, galleryItems));
+    }
+    if (fileRows.length > 0) {
+      attChildren.push(el("div", { className: "asset-list" }, fileRows));
+    }
+
+    sections.push(
+      el("div", {}, [
+        el("div", { className: "sheet-section__head" }, [
+          el("span", { className: "sheet-section__label", textContent: `附件（${item.attachments.length}）` })
+        ]),
+        el("div", { className: "form-stack" }, attChildren)
+      ])
+    );
+  }
+
+  // Public developer reply (when not editing as admin, or also visible)
+  if (!state.isAdmin && item.devNote) {
+    sections.push(
+      el("div", { className: "dev-reply-box" }, [
+        el("span", { className: "dev-reply-box__label", textContent: "开发者审核意见" }),
+        el("span", { textContent: item.devNote })
+      ])
+    );
+  }
+
+  // Developer Review Panel (Admin ONLY)
+  if (state.isAdmin) {
+    let draftStatus = item.status;
+    const statusOrder = ["pending", "planned", "in_progress", "completed", "declined"];
+    const statusButtons = statusOrder.map((st) =>
+      el("button", {
+        className: "status-pick",
+        type: "button",
+        "data-pick-status": st,
+        "aria-pressed": st === draftStatus ? "true" : "false",
+        textContent: STATUS_META[st].label,
+        onClick: (e) => {
+          draftStatus = st;
+          const wrap = e.currentTarget.parentElement;
+          if (wrap) {
+            for (const b of wrap.querySelectorAll(".status-pick")) {
+              b.setAttribute("aria-pressed", b.getAttribute("data-pick-status") === st ? "true" : "false");
+            }
+          }
+        }
+      })
+    );
+
+    const noteInput = el("textarea", {
+      className: "textarea-control",
+      placeholder: "填写审核结论、计划修复版本或不予开发的原因（公开可见）…",
+      style: "min-height: 84px"
+    });
+    noteInput.value = item.devNote || "";
+
+    const saveBtn = el("button", {
+      className: "btn btn--primary btn--sm",
+      type: "button",
+      textContent: "保存审核结果",
+      onClick: async () => {
+        saveBtn.disabled = true;
+        saveBtn.textContent = "保存中…";
+        try {
+          const res = await fetch(`/api/feedback/${encodeURIComponent(item.id)}`, {
+            method: "PATCH",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ status: draftStatus, devNote: noteInput.value })
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || "保存失败");
+          const idx = state.feedbackItems.findIndex((x) => x.id === item.id);
+          if (idx >= 0) state.feedbackItems[idx] = data.item;
+          renderFeedbackGrid();
+          renderFeedbackDetail();
+          showToast("审核状态已更新");
+        } catch (err) {
+          showToast(err.message || "审核保存失败");
+        } finally {
+          saveBtn.disabled = false;
+          saveBtn.textContent = "保存审核结果";
+        }
+      }
+    });
+
+    const delBtn = el("button", {
+      className: "btn btn--sm btn--danger-outline",
+      type: "button",
+      textContent: "删除记录",
+      onClick: async () => {
+        delBtn.disabled = true;
+        try {
+          const res = await fetch(`/api/feedback/${encodeURIComponent(item.id)}`, {
+            method: "DELETE"
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || "删除失败");
+          state.feedbackItems = state.feedbackItems.filter((x) => x.id !== item.id);
+          closeFeedbackDetail();
+          renderFeedbackGrid();
+          showToast("已删除该条反馈及附件");
+        } catch (err) {
+          showToast(err.message || "删除失败");
+          delBtn.disabled = false;
+        }
+      }
+    });
+
+    sections.push(
+      el("div", { className: "admin-review-box" }, [
+        el("span", { className: "sheet-section__label", textContent: "开发者审核（决定是否开发）" }),
+        el("div", { className: "status-pills" }, statusButtons),
+        noteInput,
+        el("div", { className: "section__actions" }, [saveBtn, delBtn])
+      ])
+    );
+  }
+
+  if (bodyEl) bodyEl.replaceChildren(...sections);
+
+  if (footerEl) {
+    footerEl.replaceChildren(
+      el("span", { className: "mono", textContent: item.id }),
+      state.isAdmin
+        ? el("span", { style: "color: var(--status-success); font-weight: 600", textContent: "开发者审核模式" })
+        : el("button", {
+            className: "inline-link",
+            type: "button",
+            style: "background:none;border:0;padding:0;font:inherit",
+            textContent: "你是开发者？点击登录审核",
+            onClick: () => openAdminLogin()
+          })
+    );
+  }
+}
+
+function openFeedbackDetail(id) {
+  const item = state.feedbackItems.find((i) => i.id === id);
+  if (!item) return;
+  state.previousFocusEl = document.activeElement;
+  state.activeFeedbackId = id;
+  renderFeedbackDetail();
+
+  const root = document.getElementById("feedback-detail-root");
+  const sheet = document.getElementById("fb-detail-sheet");
+  if (root) {
+    root.setAttribute("data-open", "true");
+    root.setAttribute("aria-hidden", "false");
+  }
+  syncBodyOverlayLock();
+  if (sheet) requestAnimationFrame(() => sheet.focus());
+}
+
+function closeFeedbackDetail() {
+  const root = document.getElementById("feedback-detail-root");
+  if (!root || !state.activeFeedbackId) return;
+  state.activeFeedbackId = null;
+  root.setAttribute("data-open", "false");
+  root.setAttribute("aria-hidden", "true");
+  syncBodyOverlayLock();
+  if (state.previousFocusEl && typeof state.previousFocusEl.focus === "function") {
+    state.previousFocusEl.focus();
+  }
+}
+
+/* --- Developer Login Dialog --- */
+function openAdminLogin() {
+  state.previousFocusEl = document.activeElement;
+  state.adminLoginOpen = true;
+  const root = document.getElementById("admin-login-root");
+  const input = document.getElementById("admin-password-input");
+  if (input) input.value = "";
+  if (root) {
+    root.setAttribute("data-open", "true");
+    root.setAttribute("aria-hidden", "false");
+  }
+  syncBodyOverlayLock();
+  if (input) requestAnimationFrame(() => input.focus());
+}
+
+function closeAdminLogin() {
+  const root = document.getElementById("admin-login-root");
+  if (!root || !state.adminLoginOpen) return;
+  state.adminLoginOpen = false;
+  root.setAttribute("data-open", "false");
+  root.setAttribute("aria-hidden", "true");
+  syncBodyOverlayLock();
+  if (state.previousFocusEl && typeof state.previousFocusEl.focus === "function") {
+    state.previousFocusEl.focus();
+  }
+}
+
+async function logoutAdmin() {
+  try {
+    await fetch("/api/admin/logout", { method: "POST" });
+  } catch {}
+  state.isAdmin = false;
+  updateAdminButtonUI();
+  renderFeedbackGrid();
+  if (state.activeFeedbackId) renderFeedbackDetail();
+  showToast("已退出开发者模式");
+}
+
+function initFeedbackModule() {
+  const openBugBtn = document.getElementById("open-bug-btn");
+  const openFeatBtn = document.getElementById("open-feature-btn");
+  const adminBtn = document.getElementById("admin-auth-btn");
+
+  if (openBugBtn) openBugBtn.addEventListener("click", () => openFeedbackSubmit("bug"));
+  if (openFeatBtn) openFeatBtn.addEventListener("click", () => openFeedbackSubmit("feature"));
+  if (adminBtn) {
+    adminBtn.addEventListener("click", () => {
+      if (state.isAdmin) logoutAdmin();
+      else openAdminLogin();
+    });
+  }
+
+  // Board segmented type filter
+  const typeSeg = document.getElementById("feedback-type-segmented");
+  if (typeSeg) {
+    typeSeg.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-fb-type]");
+      if (!btn) return;
+      state.feedbackTypeFilter = btn.getAttribute("data-fb-type") || "all";
+      for (const b of typeSeg.querySelectorAll("button[data-fb-type]")) {
+        b.setAttribute("aria-pressed", b === btn ? "true" : "false");
+      }
+      updateGenericSegmentIndicator("feedback-type-segmented", "feedback-type-indicator");
+      fetchFeedbackList();
+    });
+  }
+
+  const pluginFilter = document.getElementById("feedback-plugin-filter");
+  const statusFilter = document.getElementById("feedback-status-filter");
+  if (pluginFilter) {
+    pluginFilter.addEventListener("change", (e) => {
+      state.feedbackPluginFilter = e.target.value;
+      fetchFeedbackList();
+    });
+  }
+  if (statusFilter) {
+    statusFilter.addEventListener("change", (e) => {
+      state.feedbackStatusFilter = e.target.value;
+      fetchFeedbackList();
+    });
+  }
+
+  // Submit Sheet controls
+  const submitClose = document.getElementById("fb-submit-close-btn");
+  const submitCancel = document.getElementById("fb-cancel-btn");
+  const submitBackdrop = document.getElementById("fb-submit-backdrop");
+  if (submitClose) submitClose.addEventListener("click", closeFeedbackSubmit);
+  if (submitCancel) submitCancel.addEventListener("click", closeFeedbackSubmit);
+  if (submitBackdrop) submitBackdrop.addEventListener("click", closeFeedbackSubmit);
+
+  const formTypeSeg = document.getElementById("fb-form-type-seg");
+  if (formTypeSeg) {
+    formTypeSeg.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-submit-type]");
+      if (!btn) return;
+      setSubmitType(btn.getAttribute("data-submit-type"));
+    });
+  }
+
+  // Dropzone & File Input
+  const dropzone = document.getElementById("fb-dropzone");
+  const fileInput = document.getElementById("fb-file-input");
+  if (dropzone && fileInput) {
+    dropzone.addEventListener("click", () => fileInput.click());
+    dropzone.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        fileInput.click();
+      }
+    });
+    dropzone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dropzone.setAttribute("data-dragover", "true");
+    });
+    dropzone.addEventListener("dragleave", () => {
+      dropzone.setAttribute("data-dragover", "false");
+    });
+    dropzone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dropzone.setAttribute("data-dragover", "false");
+      if (e.dataTransfer && e.dataTransfer.files) {
+        handleSelectedFiles(e.dataTransfer.files);
+      }
+    });
+    fileInput.addEventListener("change", () => {
+      if (fileInput.files) handleSelectedFiles(fileInput.files);
+      fileInput.value = "";
+    });
+  }
+
+  // Submit Form handler
+  const form = document.getElementById("fb-submit-form");
+  if (form) {
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (state.uploadingCount > 0) {
+        showToast("请等待附件上传完成");
+        return;
+      }
+
+      const submitBtn = document.getElementById("fb-submit-btn");
+      const fd = new FormData(form);
+      const payload = {
+        type: state.submitType,
+        pluginId: String(fd.get("pluginId") || "fanqiex"),
+        pluginVersion: String(fd.get("pluginVersion") || ""),
+        deviceEnv: String(fd.get("deviceEnv") || ""),
+        title: String(fd.get("title") || "").trim(),
+        description: String(fd.get("description") || "").trim(),
+        contact: String(fd.get("contact") || "").trim(),
+        website: String(fd.get("website") || ""),
+        attachments: state.pendingAttachments
+      };
+
+      if (payload.title.length < 2) {
+        showToast("请填写至少 2 个字的标题");
+        return;
+      }
+      if (payload.description.length < 4) {
+        showToast("请填写详细描述");
+        return;
+      }
+
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = "提交中…";
+      }
+
+      try {
+        const res = await fetch("/api/feedback", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "提交失败");
+
+        form.reset();
+        state.pendingAttachments = [];
+        renderPendingUploads();
+        closeFeedbackSubmit();
+        showToast(state.submitType === "bug" ? "Bug 反馈已提交，感谢反馈！" : "功能需求已提交，等待开发者审核");
+        await fetchFeedbackList();
+      } catch (err) {
+        showToast(err.message || "提交失败，请重试");
+      } finally {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = "提交到反馈看板";
+        }
+      }
+    });
+  }
+
+  // Detail Sheet close
+  const detailClose = document.getElementById("fb-detail-close-btn");
+  const detailBackdrop = document.getElementById("fb-detail-backdrop");
+  if (detailClose) detailClose.addEventListener("click", closeFeedbackDetail);
+  if (detailBackdrop) detailBackdrop.addEventListener("click", closeFeedbackDetail);
+
+  // Admin Login Dialog
+  const loginClose = document.getElementById("admin-login-close-btn");
+  const loginCancel = document.getElementById("admin-login-cancel");
+  const loginBackdrop = document.getElementById("admin-login-backdrop");
+  const loginForm = document.getElementById("admin-login-form");
+  if (loginClose) loginClose.addEventListener("click", closeAdminLogin);
+  if (loginCancel) loginCancel.addEventListener("click", closeAdminLogin);
+  if (loginBackdrop) loginBackdrop.addEventListener("click", closeAdminLogin);
+
+  if (loginForm) {
+    loginForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const input = document.getElementById("admin-password-input");
+      const btn = document.getElementById("admin-login-submit");
+      const password = input ? input.value : "";
+      if (!password) return;
+
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "验证中…";
+      }
+      try {
+        const res = await fetch("/api/admin/login", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ password })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "验证失败");
+        state.isAdmin = true;
+        updateAdminButtonUI();
+        closeAdminLogin();
+        renderFeedbackGrid();
+        if (state.activeFeedbackId) renderFeedbackDetail();
+        showToast("已进入开发者审核模式");
+      } catch (err) {
+        showToast(err.message || "口令错误");
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "验证并进入开发者模式";
+        }
+      }
+    });
+  }
+
+  fetchFeedbackList();
+}
+
 initThemeToggle();
 initSegmentedControl();
 initDetailSheet();
 initCommandPalette();
+initFeedbackModule();
 
 const refreshBtn = document.getElementById("refresh-btn");
 if (refreshBtn) {
