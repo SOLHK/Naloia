@@ -6,5 +6,13 @@
     "directory": "./public",
     "binding": "ASSETS",
     "run_worker_first": ["/api/*", "/download/*", "/download-artifact/*"]
-  }
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "naloia-feedback",
+      "database_id": "5a8db2b2-a55c-40af-9070-17801dca4594",
+      "migrations_dir": "migrations"
+    }
+  ]
 }
