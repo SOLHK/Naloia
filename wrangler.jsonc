@@ -14,5 +14,11 @@
       "database_id": "5a8db2b2-a55c-40af-9070-17801dca4594",
       "migrations_dir": "migrations"
     }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "FEEDBACK_BUCKET",
+      "bucket_name": "naloia-feedback-files"
+    }
   ]
 }
