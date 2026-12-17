@@ -777,37 +777,39 @@ function buildCommandItems(query) {
         openFeedbackBoard("all");
       }
     },
-    {
-      group: "反馈与需求",
-      title: state.user ? `我的反馈进度（@${state.user.username}）` : "用户登录 / 注册（追踪反馈进度）",
-      sub: state.user ? `共 ${state.myStats.total} 条提交，${state.myStats.unread} 条新更新` : "登录后可查看 Bug 修复与需求采纳进展",
-      keywords: "user login account 我的 反馈 进度 通知 登录 注册",
-      action: () => {
-        closeCommandPalette();
-        if (state.user) openFeedbackBoard("mine");
-        else openUserAuth("login");
-      }
-    },
-    {
-      group: "反馈与需求",
-      title: "提交 Bug 反馈（支持截图/视频/日志）",
-      sub: "打开反馈提交抽屉",
-      keywords: "bug 反馈 报错 问题 上传 截图 视频 日志",
-      action: () => {
-        closeCommandPalette();
-        openFeedbackSubmit("bug");
-      }
-    },
-    {
-      group: "反馈与需求",
-      title: "提交新功能需求",
-      sub: "提交给开发者审核排期",
-      keywords: "feature 需求 建议 新功能",
-      action: () => {
-        closeCommandPalette();
-        openFeedbackSubmit("feature");
-      }
-    },
+    ...(!state.isAdmin ? [
+      {
+        group: "反馈与需求",
+        title: state.user ? `我的反馈进度（@${state.user.username}）` : "用户登录 / 注册（追踪反馈进度）",
+        sub: state.user ? `共 ${state.myStats.total} 条提交，${state.myStats.unread} 条新更新` : "登录后可查看 Bug 修复与需求采纳进展",
+        keywords: "user login account 我的 反馈 进度 通知 登录 注册",
+        action: () => {
+          closeCommandPalette();
+          if (state.user) openFeedbackBoard("mine");
+          else openUserAuth("login");
+        }
+      },
+      {
+        group: "反馈与需求",
+        title: "提交 Bug 反馈（支持截图/视频/日志）",
+        sub: "打开反馈提交抽屉",
+        keywords: "bug 反馈 报错 问题 上传 截图 视频 日志",
+        action: () => {
+          closeCommandPalette();
+          openFeedbackSubmit("bug");
+        }
+      },
+      {
+        group: "反馈与需求",
+        title: "提交新功能需求",
+        sub: "提交给开发者审核排期",
+        keywords: "feature 需求 建议 新功能",
+        action: () => {
+          closeCommandPalette();
+          openFeedbackSubmit("feature");
+        }
+      },
+    ] : []),
     {
       group: "反馈与需求",
       title: state.isAdmin ? "退出开发者模式" : "开发者登录（审核反馈）",
@@ -1101,7 +1103,7 @@ async function syncReleases(forceRefresh = false) {
    Feedback Board, Uploads & Developer Review
    ========================================================================== */
 function setFeedbackScope(scope) {
-  state.feedbackScopeFilter = scope === "mine" ? "mine" : "all";
+  state.feedbackScopeFilter = !state.isAdmin && scope === "mine" ? "mine" : "all";
   const seg = document.getElementById("feedback-scope-segmented");
   if (seg) {
     for (const btn of seg.querySelectorAll("button[data-fb-scope]")) {
@@ -1114,6 +1116,7 @@ function setFeedbackScope(scope) {
 function openFeedbackBoard(initialScope = null) {
   if (!state.feedbackBoardOpen) {
     state.previousFocusEl = document.activeElement;
+    document.querySelector(".board-modal__body").scrollTop = 0;
   }
   if (initialScope === "mine" || initialScope === "all") {
     setFeedbackScope(initialScope);
@@ -1128,12 +1131,11 @@ function openFeedbackBoard(initialScope = null) {
   syncBodyOverlayLock();
   updateAdminButtonUI();
   updateUserAccountUI();
-  renderAdminWorkbenchStats();
   fetchFeedbackList();
   requestAnimationFrame(() => {
     updateGenericSegmentIndicator("feedback-scope-segmented", "feedback-scope-indicator");
     updateGenericSegmentIndicator("feedback-type-segmented", "feedback-type-indicator");
-    if (dialog) dialog.focus();
+    if (!state.activeFeedbackId) dialog?.focus();
   });
 }
 
@@ -1149,47 +1151,8 @@ function closeFeedbackBoard() {
   }
 }
 
-function renderAdminWorkbenchStats() {
-  const container = document.getElementById("admin-workbench-stats");
-  if (!container || !state.isAdmin) return;
-
-  const items = Array.isArray(state.feedbackItems) ? state.feedbackItems : [];
-  const counts = {
-    all: items.length,
-    pending: items.filter((i) => i.status === "pending").length,
-    planned: items.filter((i) => i.status === "planned").length,
-    in_progress: items.filter((i) => i.status === "in_progress").length,
-    completed: items.filter((i) => i.status === "completed").length
-  };
-
-  const defs = [
-    { key: "all", label: `全部 ${counts.all}` },
-    { key: "pending", label: `待审核 ${counts.pending}` },
-    { key: "planned", label: `计划中 ${counts.planned}` },
-    { key: "in_progress", label: `开发中 ${counts.in_progress}` },
-    { key: "completed", label: `已上线 ${counts.completed}` }
-  ];
-
-  container.replaceChildren(
-    ...defs.map((d) =>
-      el("button", {
-        type: "button",
-        className: "admin-stat-pill",
-        "aria-pressed": state.feedbackStatusFilter === d.key ? "true" : "false",
-        textContent: d.label,
-        onClick: () => {
-          state.feedbackStatusFilter = d.key;
-          const statusSelect = document.getElementById("feedback-status-filter");
-          if (statusSelect) statusSelect.value = d.key;
-          fetchFeedbackList();
-        }
-      })
-    )
-  );
-}
-
 function updateFeedbackEntryBadges() {
-  const count = Array.isArray(state.feedbackItems) ? state.feedbackItems.length : 0;
+  const count = state.isAdmin ? 0 : state.feedbackItems.length;
   const navBadge = document.getElementById("nav-feedback-badge");
   if (navBadge) {
     navBadge.textContent = String(count);
@@ -1240,7 +1203,7 @@ function updateUserAccountUI() {
   const updateBanner = document.getElementById("user-update-banner");
   const updateBannerTitle = document.getElementById("user-update-banner-title");
   if (updateBanner) {
-    updateBanner.hidden = !(user && unread > 0);
+    updateBanner.hidden = state.isAdmin || !(user && unread > 0);
   }
   if (updateBannerTitle && unread > 0) {
     updateBannerTitle.textContent = `你有 ${unread} 条反馈/需求有新进展`;
@@ -1253,39 +1216,24 @@ function updateUserAccountUI() {
 }
 
 function updateAdminButtonUI() {
+  const { isAdmin } = state;
+  document.getElementById("feedback-board-root").dataset.admin = String(isAdmin);
   const btn = document.getElementById("admin-auth-btn");
-  if (btn) {
-    if (state.isAdmin) {
-      btn.className = "admin-pill";
-      btn.textContent = "开发者已登录 · 退出";
-    } else {
-      btn.className = "btn btn--sm btn--soft";
-      btn.textContent = "开发者登录";
-    }
+  btn.textContent = isAdmin ? "退出开发者" : "开发者登录";
+  document.getElementById("feedback-heading").textContent = isAdmin ? "反馈工作台" : "反馈与功能需求";
+  document.getElementById("hero-board-btn-label").textContent = isAdmin ? "打开反馈工作台" : "反馈看板";
+  document.getElementById("nav-feedback-label").textContent = isAdmin ? "反馈工作台" : "反馈与需求";
+  document.getElementById("hero-feedback-desc").textContent = isAdmin
+    ? "查看 Bug 和功能需求，更新处理状态与公开回复"
+    : "免登录提交 Bug · 登录后追踪修复与采纳进度";
+  for (const id of [
+    "open-bug-btn", "open-feature-btn", "board-user-auth-btn", "feedback-board-desc",
+    "feedback-scope-segmented", "feedback-track-form", "hero-feedback-submit-actions",
+    "hero-my-feedback-btn", "topbar-user-btn"
+  ]) {
+    document.getElementById(id).hidden = isAdmin;
   }
-
-  const badge = document.getElementById("admin-mode-badge");
-  if (badge) badge.hidden = !state.isAdmin;
-
-  const heading = document.getElementById("feedback-heading");
-  if (heading) {
-    heading.textContent = state.isAdmin ? "开发者反馈工作台" : "反馈与功能需求";
-  }
-
-  const desc = document.getElementById("feedback-board-desc");
-  if (desc) {
-    desc.textContent = state.isAdmin
-      ? "当前已登录开发者权限，可直接审核反馈、更新开发状态或删除记录。"
-      : "免登录提交 Bug（支持截图/视频/日志），登录后追踪开发进度。";
-  }
-
-  const workbench = document.getElementById("admin-workbench-bar");
-  if (workbench) workbench.hidden = !state.isAdmin;
-
-  const heroBoardLabel = document.getElementById("hero-board-btn-label");
-  if (heroBoardLabel) {
-    heroBoardLabel.textContent = state.isAdmin ? "开发者后台" : "反馈看板";
-  }
+  if (isAdmin && state.feedbackScopeFilter !== "all") setFeedbackScope("all");
 }
 
 function renderFeedbackGrid() {
@@ -1331,7 +1279,11 @@ function renderFeedbackGrid() {
   }
 
   const items = state.feedbackItems;
-  if (!items || items.length === 0) {
+  if (items.length === 0 && state.isAdmin) {
+    grid.replaceChildren(el("div", { className: "feedback-empty", textContent: "当前筛选下没有反馈。" }));
+    return;
+  }
+  if (items.length === 0) {
     grid.replaceChildren(
       el("div", { className: "feedback-empty" }, [
         el("span", {
@@ -1373,10 +1325,10 @@ function renderFeedbackGrid() {
         el("span", { className: "fb-badge fb-badge--plugin", textContent: pluginLabel }),
         el("span", { className: `fb-badge ${statusMeta.cls}`, textContent: statusMeta.label })
       ];
-      if (item.isMine) {
+      if (!state.isAdmin && item.isMine) {
         badgeChildren.push(el("span", { className: "fb-badge fb-badge--mine", textContent: "我的" }));
       }
-      if (item.hasUpdate) {
+      if (!state.isAdmin && item.hasUpdate) {
         badgeChildren.push(el("span", { className: "fb-badge fb-badge--update", textContent: "状态已更新" }));
       }
 
@@ -1394,7 +1346,7 @@ function renderFeedbackGrid() {
           : null;
 
       let thumbsRow = null;
-      if (Array.isArray(item.attachments) && item.attachments.length > 0) {
+      if (!state.isAdmin && Array.isArray(item.attachments) && item.attachments.length > 0) {
         const thumbNodes = [];
         for (const att of item.attachments.slice(0, 4)) {
           if (att.kind === "image") {
@@ -1424,7 +1376,7 @@ function renderFeedbackGrid() {
         thumbsRow = el("div", { className: "feedback-card__thumbs" }, thumbNodes);
       }
 
-      const replyBox = item.devNote
+      const replyBox = !state.isAdmin && item.devNote
         ? el("div", { className: "dev-reply-box" }, [
             el("span", { className: "dev-reply-box__label", textContent: "开发者回复" }),
             el("span", { textContent: item.devNote })
@@ -1435,7 +1387,7 @@ function renderFeedbackGrid() {
         head,
         el("h3", { className: "feedback-card__title", textContent: item.title }),
         el("p", { className: "feedback-card__desc", textContent: item.description }),
-        metaRow,
+        state.isAdmin ? null : metaRow,
         thumbsRow,
         replyBox
       ]);
@@ -1458,7 +1410,7 @@ function renderFeedbackGrid() {
       return el(
         "article",
         {
-          className: item.hasUpdate ? "frame feedback-card feedback-card--unread" : "frame feedback-card",
+          className: !state.isAdmin && item.hasUpdate ? "frame feedback-card feedback-card--unread" : "frame feedback-card",
           tabindex: "0",
           role: "button",
           "aria-label": `查看${isBug ? "Bug" : "需求"}：${item.title}`,
@@ -1476,10 +1428,13 @@ function renderFeedbackGrid() {
   );
 }
 
+let feedbackRequestId = 0;
+
 async function fetchFeedbackList() {
+  const requestId = ++feedbackRequestId;
   try {
     const params = new URLSearchParams();
-    if (state.feedbackScopeFilter === "mine") params.set("scope", "mine");
+    if (!state.isAdmin && state.feedbackScopeFilter === "mine") params.set("scope", "mine");
     if (state.feedbackTypeFilter !== "all") params.set("type", state.feedbackTypeFilter);
     if (state.feedbackPluginFilter !== "all") params.set("plugin", state.feedbackPluginFilter);
     if (state.feedbackStatusFilter !== "all") params.set("status", state.feedbackStatusFilter);
@@ -1491,6 +1446,8 @@ async function fetchFeedbackList() {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
 
+    if (requestId !== feedbackRequestId) return;
+    const scopeChanged = data.isAdmin && params.get("scope") === "mine";
     state.feedbackConfigured = Boolean(data.configured);
     state.feedbackStorage = data.storage || { db: false, r2: false, admin: false };
     state.isAdmin = Boolean(data.isAdmin);
@@ -1500,8 +1457,8 @@ async function fetchFeedbackList() {
 
     updateAdminButtonUI();
     updateUserAccountUI();
+    if (scopeChanged) return fetchFeedbackList();
     updateFeedbackEntryBadges();
-    renderAdminWorkbenchStats();
     renderFeedbackGrid();
     if (state.activeFeedbackId) {
       const stillExists = state.feedbackItems.some((i) => i.id === state.activeFeedbackId);
@@ -1509,6 +1466,7 @@ async function fetchFeedbackList() {
       else closeFeedbackDetail();
     }
   } catch {
+    if (requestId !== feedbackRequestId) return;
     const grid = document.getElementById("feedback-grid");
     if (grid) {
       grid.replaceChildren(
@@ -1640,6 +1598,7 @@ async function handleSelectedFiles(fileList) {
 }
 
 function openFeedbackSubmit(type = "bug") {
+  if (state.isAdmin) return;
   state.previousFocusEl = document.activeElement;
   state.submitOpen = true;
   setSubmitType(type);
@@ -1721,7 +1680,7 @@ function renderFeedbackDetail() {
     ])
   );
 
-  if (item.trackingCode) {
+  if (!state.isAdmin && item.trackingCode) {
     sections.push(
       el("div", { className: "tracking-code-box" }, [
         el("div", {}, [
@@ -1798,7 +1757,7 @@ function renderFeedbackDetail() {
         fileRows.push(
           el("div", { className: "asset-row" }, [
             el("div", { className: "asset-row__info" }, [
-              el("span", { className: "asset-row__name", textContent: att.name }),
+              el("span", { className: "asset-row__name", title: att.name, textContent: att.name }),
               el("span", { className: "asset-row__meta", textContent: `日志文件 · ${formatBytes(att.size)}` })
             ]),
             el("div", { className: "asset-row__actions" }, [
@@ -1837,28 +1796,14 @@ function renderFeedbackDetail() {
     );
   }
 
-  // Developer Review Panel (Admin ONLY)
+  let reviewActions;
   if (state.isAdmin) {
-    let draftStatus = item.status;
-    const statusOrder = ["pending", "planned", "in_progress", "completed", "declined"];
-    const statusButtons = statusOrder.map((st) =>
-      el("button", {
-        className: "status-pick",
-        type: "button",
-        "data-pick-status": st,
-        "aria-pressed": st === draftStatus ? "true" : "false",
-        textContent: STATUS_META[st].label,
-        onClick: (e) => {
-          draftStatus = st;
-          const wrap = e.currentTarget.parentElement;
-          if (wrap) {
-            for (const b of wrap.querySelectorAll(".status-pick")) {
-              b.setAttribute("aria-pressed", b.getAttribute("data-pick-status") === st ? "true" : "false");
-            }
-          }
-        }
-      })
+    const statusSelect = el("select", { className: "select-control" },
+      Object.entries(STATUS_META).map(([value, meta]) =>
+        el("option", { value, textContent: meta.label })
+      )
     );
+    statusSelect.value = item.status;
 
     const noteInput = el("textarea", {
       className: "textarea-control",
@@ -1878,14 +1823,11 @@ function renderFeedbackDetail() {
           const res = await fetch(`/api/feedback/${encodeURIComponent(item.id)}`, {
             method: "PATCH",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ status: draftStatus, devNote: noteInput.value })
+            body: JSON.stringify({ status: statusSelect.value, devNote: noteInput.value })
           });
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || "保存失败");
-          const idx = state.feedbackItems.findIndex((x) => x.id === item.id);
-          if (idx >= 0) state.feedbackItems[idx] = data.item;
-          renderFeedbackGrid();
-          renderFeedbackDetail();
+          await fetchFeedbackList();
           showToast("审核状态已更新");
         } catch (err) {
           showToast(err.message || "审核保存失败");
@@ -1901,6 +1843,7 @@ function renderFeedbackDetail() {
       type: "button",
       textContent: "删除记录",
       onClick: async () => {
+        if (!window.confirm(`确定删除「${item.title}」及其附件？`)) return;
         delBtn.disabled = true;
         try {
           const res = await fetch(`/api/feedback/${encodeURIComponent(item.id)}`, {
@@ -1911,6 +1854,7 @@ function renderFeedbackDetail() {
           state.feedbackItems = state.feedbackItems.filter((x) => x.id !== item.id);
           closeFeedbackDetail();
           renderFeedbackGrid();
+          await fetchFeedbackList();
           showToast("已删除该条反馈及附件");
         } catch (err) {
           showToast(err.message || "删除失败");
@@ -1921,29 +1865,32 @@ function renderFeedbackDetail() {
 
     sections.push(
       el("div", { className: "admin-review-box" }, [
-        el("span", { className: "sheet-section__label", textContent: "开发者审核（决定是否开发）" }),
-        el("div", { className: "status-pills" }, statusButtons),
-        noteInput,
-        el("div", { className: "section__actions" }, [saveBtn, delBtn])
+        el("label", { className: "field" }, [
+          el("span", { className: "field__label", textContent: "处理状态" }),
+          statusSelect
+        ]),
+        el("label", { className: "field" }, [
+          el("span", { className: "field__label", textContent: "公开回复" }),
+          noteInput
+        ])
       ])
     );
+    reviewActions = [delBtn, saveBtn];
   }
 
   if (bodyEl) bodyEl.replaceChildren(...sections);
 
   if (footerEl) {
-    footerEl.replaceChildren(
+    footerEl.replaceChildren(...(reviewActions || [
       el("span", { className: "mono", textContent: item.id }),
-      state.isAdmin
-        ? el("span", { style: "color: var(--status-success); font-weight: 600", textContent: "开发者审核模式" })
-        : el("button", {
-            className: "inline-link",
-            type: "button",
-            style: "background:none;border:0;padding:0;font:inherit",
-            textContent: "你是开发者？点击登录审核",
-            onClick: () => openAdminLogin()
-          })
-    );
+      el("button", {
+        className: "inline-link",
+        type: "button",
+        style: "background:none;border:0;padding:0;font:inherit",
+        textContent: "你是开发者？点击登录审核",
+        onClick: () => openAdminLogin()
+      })
+    ]));
   }
 }
 
@@ -1952,8 +1899,9 @@ function openFeedbackDetail(id) {
   if (!item) return;
   state.previousFocusEl = document.activeElement;
   state.activeFeedbackId = id;
+  document.getElementById("feedback-board-root").inert = true;
 
-  if (item.isMine && item.hasUpdate) {
+  if (!state.isAdmin && item.isMine && item.hasUpdate) {
     item.hasUpdate = false;
     if (state.myStats && state.myStats.unread > 0) {
       state.myStats.unread -= 1;
@@ -1964,6 +1912,7 @@ function openFeedbackDetail(id) {
   }
 
   renderFeedbackDetail();
+  document.getElementById("fb-detail-body").scrollTop = 0;
 
   const root = document.getElementById("feedback-detail-root");
   const sheet = document.getElementById("fb-detail-sheet");
@@ -1979,6 +1928,7 @@ function closeFeedbackDetail() {
   const root = document.getElementById("feedback-detail-root");
   if (!root || !state.activeFeedbackId) return;
   state.activeFeedbackId = null;
+  document.getElementById("feedback-board-root").inert = false;
   root.setAttribute("data-open", "false");
   root.setAttribute("aria-hidden", "true");
   syncBodyOverlayLock();
@@ -2106,13 +2056,20 @@ function closeAdminLogin() {
 
 async function logoutAdmin() {
   try {
-    await fetch("/api/admin/logout", { method: "POST" });
-  } catch {}
-  state.isAdmin = false;
-  updateAdminButtonUI();
-  renderFeedbackGrid();
-  if (state.activeFeedbackId) renderFeedbackDetail();
-  showToast("已退出开发者模式");
+    const res = await fetch("/api/admin/logout", { method: "POST" });
+    if (!res.ok) throw new Error("退出失败");
+    ++feedbackRequestId;
+    state.isAdmin = false;
+    closeFeedbackDetail();
+    state.feedbackItems = [];
+    updateAdminButtonUI();
+    updateUserAccountUI();
+    renderFeedbackGrid();
+    await fetchFeedbackList();
+    showToast("已退出开发者模式");
+  } catch {
+    showToast("退出失败，请重试");
+  }
 }
 
 function initFeedbackModule() {
@@ -2504,9 +2461,8 @@ function initFeedbackModule() {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "验证失败");
         state.isAdmin = true;
-        updateAdminButtonUI();
         closeAdminLogin();
-        openFeedbackBoard();
+        openFeedbackBoard("all");
         if (state.activeFeedbackId) renderFeedbackDetail();
         showToast("已进入开发者审核模式");
       } catch (err) {

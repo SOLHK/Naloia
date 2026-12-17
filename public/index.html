@@ -18,7 +18,7 @@
         } catch (e) {}
       })();
     </script>
-    <link rel="stylesheet" href="styles/main.css?v=20261217b" />
+    <link rel="stylesheet" href="styles/main.css?v=20261217c" />
   </head>
   <body>
     <header class="topbar">
@@ -39,7 +39,7 @@
         <nav class="topbar__nav" aria-label="主导航">
           <a class="topbar__link" href="#plugins">插件下载</a>
           <button class="topbar__link topbar__link--btn" type="button" id="nav-feedback-btn">
-            <span>反馈与需求</span>
+            <span id="nav-feedback-label">反馈与需求</span>
             <span class="nav-badge" id="nav-feedback-badge" hidden></span>
           </button>
           <a class="topbar__link" href="#install">安装说明</a>
@@ -182,11 +182,11 @@
                   </div>
                   <div>
                     <h2 class="hero-feedback-card__title">反馈与需求中心</h2>
-                    <p class="hero-feedback-card__sub">免登录提交 Bug · 登录后追踪修复与采纳进度</p>
+                    <p class="hero-feedback-card__sub" id="hero-feedback-desc">免登录提交 Bug · 登录后追踪修复与采纳进度</p>
                   </div>
                 </div>
 
-                <div class="hero-feedback-card__primary">
+                <div class="hero-feedback-card__primary" id="hero-feedback-submit-actions">
                   <button class="btn btn--primary" type="button" id="hero-open-bug-btn">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <path d="m8 2 1.88 1.88" />
@@ -616,10 +616,7 @@
       <div class="board-modal" id="fb-board-dialog" tabindex="-1">
         <div class="board-modal__header">
           <div class="board-modal__title-wrap">
-            <div class="board-modal__title-row">
-              <h2 class="board-modal__title" id="feedback-heading">反馈与功能需求</h2>
-              <span class="admin-mode-badge" id="admin-mode-badge" hidden>开发者后台模式</span>
-            </div>
+            <h2 class="board-modal__title" id="feedback-heading">反馈与功能需求</h2>
             <p class="board-modal__desc" id="feedback-board-desc">
               免登录提交 Bug（支持截图/视频/日志），登录后追踪开发进度。
             </p>
@@ -637,94 +634,87 @@
             <button class="btn btn--sm btn--soft" type="button" id="admin-auth-btn">
               开发者登录
             </button>
-            <button
-              class="icon-btn icon-btn--ghost"
-              type="button"
-              id="fb-board-close-btn"
-              aria-label="关闭反馈看板"
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M18 6 6 18M6 6l12 12" />
-              </svg>
-            </button>
           </div>
-        </div>
-
-        <div class="admin-workbench" id="admin-workbench-bar" hidden>
-          <div class="admin-workbench__info">
-            <strong>开发者审核工作台</strong>
-            <span>点击下方任意反馈卡片即可进入审核面板，修改开发状态、填写公开回复或删除记录。</span>
-          </div>
-          <div class="admin-workbench__stats" id="admin-workbench-stats"></div>
-        </div>
-
-        <div class="user-update-banner" id="user-update-banner" hidden>
-          <div class="user-update-banner__info">
-            <strong id="user-update-banner-title">你有新的反馈进度更新</strong>
-            <span>开发者已更新你提交的 Bug 或功能需求状态/回复，点击卡片可查看详情。</span>
-          </div>
-          <div class="user-update-banner__actions">
-            <button class="btn btn--primary btn--sm" type="button" id="user-view-mine-btn">查看我的反馈</button>
-            <button class="btn btn--sm" type="button" id="user-mark-seen-btn">全部标为已读</button>
-          </div>
-        </div>
-
-        <div class="board-modal__toolbar">
-          <div class="feedback-toolbar">
-            <div class="feedback-toolbar__left">
-              <div class="segmented" role="group" aria-label="查看范围" id="feedback-scope-segmented">
-                <div class="segmented__indicator" id="feedback-scope-indicator" aria-hidden="true"></div>
-                <button class="segmented__btn" type="button" data-fb-scope="all" aria-pressed="true">全部反馈</button>
-                <button class="segmented__btn" type="button" data-fb-scope="mine" aria-pressed="false">
-                  <span>我的提交</span>
-                  <span class="nav-badge nav-badge--alert" id="scope-mine-badge" hidden></span>
-                </button>
-              </div>
-
-              <div class="segmented" role="group" aria-label="按反馈类型筛选" id="feedback-type-segmented">
-                <div class="segmented__indicator" id="feedback-type-indicator" aria-hidden="true"></div>
-                <button class="segmented__btn" type="button" data-fb-type="all" aria-pressed="true">全部</button>
-                <button class="segmented__btn" type="button" data-fb-type="bug" aria-pressed="false">Bug</button>
-                <button class="segmented__btn" type="button" data-fb-type="feature" aria-pressed="false">需求</button>
-              </div>
-            </div>
-
-            <div class="feedback-filters">
-              <select class="select-compact" id="feedback-plugin-filter" aria-label="按插件筛选">
-                <option value="all">全部插件</option>
-                <option value="fanqiex">FanqieX · 番茄小说</option>
-                <option value="honggo">Honggo · 红果短剧</option>
-                <option value="dye">Dye · 抖音</option>
-                <option value="wechatstyle">WeChatStyle · 微信</option>
-                <option value="general">官网 / 其他</option>
-              </select>
-
-              <select class="select-compact" id="feedback-status-filter" aria-label="按审核状态筛选">
-                <option value="all">全部状态</option>
-                <option value="pending">待审核</option>
-                <option value="planned">计划开发</option>
-                <option value="in_progress">开发中</option>
-                <option value="completed">已修复 / 已上线</option>
-                <option value="declined">不予开发</option>
-              </select>
-            </div>
-          </div>
-
-          <form class="feedback-track-bar" id="feedback-track-form">
-            <input
-              class="input-control input-control--sm"
-              id="feedback-track-input"
-              type="text"
-              maxlength="20"
-              placeholder="输入回执码（如 NL-XXXXXX）快速查询或绑定历史提交"
-            />
-            <button class="btn btn--sm" type="submit" id="feedback-track-btn">查询进度</button>
-            <button class="btn btn--sm btn--soft" type="button" id="feedback-claim-btn" hidden>绑定到我的账号</button>
-          </form>
+          <button
+            class="icon-btn icon-btn--ghost"
+            type="button"
+            id="fb-board-close-btn"
+            aria-label="关闭反馈看板"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
         </div>
 
         <div class="board-modal__body">
-          <div class="feedback-grid" id="feedback-grid">
+          <div class="user-update-banner" id="user-update-banner" hidden>
+            <div class="user-update-banner__info">
+              <strong id="user-update-banner-title">你有新的反馈进度更新</strong>
+              <span>开发者已更新你提交的 Bug 或功能需求状态/回复，点击卡片可查看详情。</span>
+            </div>
+            <div class="user-update-banner__actions">
+              <button class="btn btn--primary btn--sm" type="button" id="user-view-mine-btn">查看我的反馈</button>
+              <button class="btn btn--sm" type="button" id="user-mark-seen-btn">全部标为已读</button>
+            </div>
+          </div>
+
+          <div class="board-modal__toolbar">
+            <div class="feedback-toolbar">
+              <div class="feedback-toolbar__left">
+                <div class="segmented" role="group" aria-label="查看范围" id="feedback-scope-segmented">
+                  <div class="segmented__indicator" id="feedback-scope-indicator" aria-hidden="true"></div>
+                  <button class="segmented__btn" type="button" data-fb-scope="all" aria-pressed="true">全部反馈</button>
+                  <button class="segmented__btn" type="button" data-fb-scope="mine" aria-pressed="false">
+                    <span>我的提交</span>
+                    <span class="nav-badge nav-badge--alert" id="scope-mine-badge" hidden></span>
+                  </button>
+                </div>
+
+                <div class="segmented" role="group" aria-label="按反馈类型筛选" id="feedback-type-segmented">
+                  <div class="segmented__indicator" id="feedback-type-indicator" aria-hidden="true"></div>
+                  <button class="segmented__btn" type="button" data-fb-type="all" aria-pressed="true">全部</button>
+                  <button class="segmented__btn" type="button" data-fb-type="bug" aria-pressed="false">Bug</button>
+                  <button class="segmented__btn" type="button" data-fb-type="feature" aria-pressed="false">需求</button>
+                </div>
+              </div>
+
+              <div class="feedback-filters">
+                <select class="select-compact" id="feedback-plugin-filter" aria-label="按插件筛选">
+                  <option value="all">全部插件</option>
+                  <option value="fanqiex">FanqieX · 番茄小说</option>
+                  <option value="honggo">Honggo · 红果短剧</option>
+                  <option value="dye">Dye · 抖音</option>
+                  <option value="wechatstyle">WeChatStyle · 微信</option>
+                  <option value="general">官网 / 其他</option>
+                </select>
+
+                <select class="select-compact" id="feedback-status-filter" aria-label="按审核状态筛选">
+                  <option value="all">全部状态</option>
+                  <option value="pending">待审核</option>
+                  <option value="planned">计划开发</option>
+                  <option value="in_progress">开发中</option>
+                  <option value="completed">已修复 / 已上线</option>
+                  <option value="declined">不予开发</option>
+                </select>
+              </div>
+            </div>
+
+            <form class="feedback-track-bar" id="feedback-track-form">
+              <input
+                class="input-control input-control--sm"
+                id="feedback-track-input"
+                aria-label="反馈回执码"
+                type="text"
+                maxlength="20"
+                placeholder="回执码（NL-XXXXXX）"
+              />
+              <button class="btn btn--sm" type="submit" id="feedback-track-btn">查询进度</button>
+              <button class="btn btn--sm btn--soft" type="button" id="feedback-claim-btn" hidden>绑定到我的账号</button>
+            </form>
+          </div>
+
+          <div class="feedback-grid" id="feedback-grid" aria-live="polite">
             <div class="feedback-empty">正在加载反馈与需求看板…</div>
           </div>
         </div>
@@ -1028,6 +1018,6 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite" data-visible="false"></div>
 
-    <script type="module" src="app.js?v=20261217b"></script>
+    <script type="module" src="app.js?v=20261217c"></script>
   </body>
 </html>
