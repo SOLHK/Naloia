@@ -1,7 +1,8 @@
 import { PLUGINS } from "./plugins.js";
 
 const VALID_TYPES = new Set(["bug", "feature"]);
-const VALID_STATUSES = new Set(["pending", "planned", "in_progress", "completed", "declined"]);
+const VALID_STATUSES = new Set(["pending", "planned", "in_progress", "completed", "declined", "needs_info", "reproducing", "confirmed", "testing", "awaiting_release", "duplicate", "not_reproduced", "rejected"]);
+const PRIORITIES = new Set(["normal", "low", "high", "urgent"]);
 const VALID_PLUGIN_IDS = new Set([...PLUGINS.map((p) => p.id), "general"]);
 
 const MAX_FILE_BYTES = 25 * 1024 * 1024; // 25 MB per file
@@ -48,6 +49,7 @@ const TABLE_STATEMENTS = [
     contact TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'planned', 'in_progress', 'completed', 'declined')),
     dev_note TEXT NOT NULL DEFAULT '',
+    review_json TEXT NOT NULL DEFAULT '{}',
     attachments_json TEXT NOT NULL DEFAULT '[]',
     user_id TEXT NOT NULL DEFAULT '',
     author_name TEXT NOT NULL DEFAULT '',
@@ -75,6 +77,7 @@ const TABLE_STATEMENTS = [
 ];
 
 const FEEDBACK_EXTRA_COLUMNS = [
+  { name: "review_json", ddl: "ALTER TABLE feedback_items ADD COLUMN review_json TEXT NOT NULL DEFAULT '{}'" },
   { name: "user_id", ddl: "ALTER TABLE feedback_items ADD COLUMN user_id TEXT NOT NULL DEFAULT ''" },
   { name: "author_name", ddl: "ALTER TABLE feedback_items ADD COLUMN author_name TEXT NOT NULL DEFAULT ''" },
   { name: "tracking_code", ddl: "ALTER TABLE feedback_items ADD COLUMN tracking_code TEXT NOT NULL DEFAULT ''" },
@@ -90,7 +93,7 @@ const INDEX_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id)`
 ];
 
-const initializedDbs = new WeakSet();
+const initializedDbs = new WeakMap();
 
 function jsonResponse(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
@@ -104,8 +107,16 @@ function jsonResponse(data, status = 200, extraHeaders = {}) {
 }
 
 async function ensureSchema(db) {
-  if (!db) return false;
-  if (initializedDbs.has(db)) return true;
+  if (!initializedDbs.has(db)) {
+    initializedDbs.set(db, initializeSchema(db).catch(error => {
+      initializedDbs.delete(db);
+      throw error;
+    }));
+  }
+  return initializedDbs.get(db);
+}
+
+async function initializeSchema(db) {
   for (const sql of TABLE_STATEMENTS) {
     await db.prepare(sql).run();
   }
@@ -123,14 +134,17 @@ async function ensureSchema(db) {
   for (const col of FEEDBACK_EXTRA_COLUMNS) {
     if (existingCols && existingCols.has(col.name)) continue;
     if (!existingCols) continue;
-    await db.prepare(col.ddl).run();
+    try {
+      await db.prepare(col.ddl).run();
+    } catch (error) {
+      if (!String(error.message).includes(`duplicate column name: ${col.name}`)) throw error;
+    }
   }
 
   for (const sql of INDEX_STATEMENTS) {
     await db.prepare(sql).run();
   }
-  initializedDbs.add(db);
-  return true;
+
 }
 
 /* ==========================================================================
@@ -256,7 +270,7 @@ function randomHex(byteCount = 16) {
 
 function generateTrackingCode() {
   const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
-  const bytes = new Uint8Array(6);
+  const bytes = new Uint8Array(12);
   crypto.getRandomValues(bytes);
   let code = "NL-";
   for (let i = 0; i < bytes.length; i += 1) {
@@ -337,11 +351,11 @@ async function claimTrackingCodesForUser(db, user, rawCodes) {
       .bind(code)
       .first();
     if (existing && !existing.user_id) {
-      await db
-        .prepare("UPDATE feedback_items SET user_id = ?, author_name = ? WHERE id = ?")
+      const result = await db
+        .prepare("UPDATE feedback_items SET user_id = ?, author_name = ? WHERE id = ? AND user_id = ''")
         .bind(user.id, authorName, existing.id)
         .run();
-      claimed += 1;
+      claimed += result.meta?.changes || 0;
     }
   }
   return claimed;
@@ -439,6 +453,7 @@ function serializeFeedbackRow(row, currentUserId = "", includeTrackingCode = fal
       row.dev_updated_at &&
       (!row.user_seen_at || row.dev_updated_at > row.user_seen_at)
   );
+  const review = JSON.parse(row.review_json || "{}");
   const item = {
     id: row.id,
     type: row.type,
@@ -448,7 +463,13 @@ function serializeFeedbackRow(row, currentUserId = "", includeTrackingCode = fal
     pluginVersion: row.plugin_version || "",
     deviceEnv: row.device_env || "",
     contact: row.contact || "",
-    status: row.status,
+    status: review.status || row.status,
+    priority: review.priority || "normal",
+    deadline: review.deadline || "",
+    rejectionReason: review.rejectionReason || "",
+    history: review.history || (row.dev_updated_at ? [{
+      at: row.dev_updated_at, status: row.status, priority: "normal", deadline: "", note: row.dev_note
+    }] : []),
     devNote: row.dev_note || "",
     authorName: row.author_name || (row.user_id ? "注册用户" : "匿名用户"),
     isMine,
@@ -456,7 +477,7 @@ function serializeFeedbackRow(row, currentUserId = "", includeTrackingCode = fal
     devUpdatedAt: row.dev_updated_at || "",
     attachments: attachments.map((a) => ({
       ...a,
-      url: `/api/feedback/media/${a.key}`
+      url: `/api/feedback/media/${a.key}?item=${encodeURIComponent(row.id)}`
     })),
     createdAt: row.created_at,
     updatedAt: row.updated_at
@@ -716,6 +737,7 @@ export async function handleFeedbackUpload(request, env) {
   const safeName = sanitizeFilename(file.name, check.ext);
   const key = `uploads/${ym}/${randomId("att")}-${safeName}`;
 
+  const uploadToken = randomHex();
   const buffer = await file.arrayBuffer();
   await env.FEEDBACK_BUCKET.put(key, buffer, {
     httpMetadata: {
@@ -723,13 +745,15 @@ export async function handleFeedbackUpload(request, env) {
     },
     customMetadata: {
       originalName: String(file.name || safeName).slice(0, 120),
-      kind: check.kind
+      kind: check.kind,
+      uploadToken
     }
   });
 
   return jsonResponse({
     attachment: {
       key,
+      uploadToken,
       name: String(file.name || safeName).slice(0, 120),
       mime: check.mime,
       size: buffer.byteLength,
@@ -737,6 +761,30 @@ export async function handleFeedbackUpload(request, env) {
       url: `/api/feedback/media/${key}`
     }
   }, 201);
+}
+
+async function readUploadedAttachments(bucket, attachments) {
+  if (!attachments.length) return [];
+  if (!bucket || attachments.length > MAX_ATTACHMENTS) return null;
+  const verified = [];
+  const keys = new Set();
+  for (const att of attachments) {
+    if (typeof att?.key !== "string" || !SAFE_MEDIA_KEY_RE.test(att.key) ||
+        att.key.includes("..") || keys.has(att.key) ||
+        typeof att.uploadToken !== "string" || !/^[a-f0-9]{32}$/.test(att.uploadToken)) return null;
+    const object = await bucket.head(att.key);
+    const meta = object?.customMetadata;
+    if (!meta || att.uploadToken !== meta.uploadToken) return null;
+    keys.add(att.key);
+    verified.push({
+      key: att.key,
+      name: meta.originalName,
+      mime: object.httpMetadata.contentType,
+      kind: meta.kind,
+      size: object.size
+    });
+  }
+  return verified;
 }
 
 export async function handleFeedbackMedia(request, env) {
@@ -761,6 +809,16 @@ export async function handleFeedbackMedia(request, env) {
     return jsonResponse({ error: "Invalid media key" }, 400);
   }
 
+  const itemId = url.searchParams.get("item");
+  if (!env.DB || !itemId) return jsonResponse({ error: "Attachment not found" }, 404);
+  await ensureSchema(env.DB);
+  const row = await env.DB.prepare("SELECT * FROM feedback_items WHERE id = ?").bind(itemId).first();
+  const user = await getSessionUser(request, env);
+  if (!row || !(await isAdminRequest(request, env) || (user && row.user_id === user.id)) ||
+      !JSON.parse(row.attachments_json || "[]").some(attachment => attachment.key === key)) {
+    return jsonResponse({ error: "Attachment not found" }, 404);
+  }
+
   const rangeHeader = request.headers.get("range");
   const object = await env.FEEDBACK_BUCKET.get(
     key,
@@ -778,7 +836,7 @@ export async function handleFeedbackMedia(request, env) {
   const headers = new Headers();
   headers.set("content-type", metaMime);
   headers.set("accept-ranges", "bytes");
-  headers.set("cache-control", "public, max-age=31536000, immutable");
+  headers.set("cache-control", "private, no-store");
   headers.set("x-content-type-options", "nosniff");
 
   // Force download for non-media files (logs, zip, crash reports) to prevent any script execution on site origin.
@@ -838,13 +896,15 @@ export async function handleFeedbackApi(request, env) {
     const row = await env.DB.prepare("SELECT * FROM feedback_items WHERE tracking_code = ?")
       .bind(code)
       .first();
-    if (!row) {
+    const sessionUser = await getSessionUser(request, env);
+    if (!row || (row.user_id && row.user_id !== sessionUser?.id && !(await isAdminRequest(request, env)))) {
       return jsonResponse({ error: "未找到该回执码对应的反馈记录" }, 404);
     }
-    const sessionUser = await getSessionUser(request, env);
     return jsonResponse({
       ok: true,
-      item: serializeFeedbackRow(row, sessionUser ? sessionUser.id : "", true)
+      item: row.user_id
+        ? serializeFeedbackRow(row, sessionUser?.id, true)
+        : { ...serializeFeedbackRow(row, "", true), contact: "", attachments: [] }
     });
   }
 
@@ -879,9 +939,10 @@ export async function handleFeedbackApi(request, env) {
     }
     const authorName = sessionUser.displayName || sessionUser.username;
     if (!existing.user_id) {
-      await env.DB.prepare("UPDATE feedback_items SET user_id = ?, author_name = ? WHERE id = ?")
+      const result = await env.DB.prepare("UPDATE feedback_items SET user_id = ?, author_name = ? WHERE id = ? AND user_id = ''")
         .bind(sessionUser.id, authorName, existing.id)
         .run();
+      if (!result.meta?.changes) return jsonResponse({ error: "反馈已绑定，请重新查询" }, 409);
     }
     return jsonResponse({
       ok: true,
@@ -920,7 +981,7 @@ export async function handleFeedbackApi(request, env) {
     return jsonResponse({ ok: true, seenAt: now });
   }
 
-  // GET /api/feedback — public list (plus personal scope/update tracking when logged in)
+  // GET /api/feedback — developers see all records, users see their own
   if (path === "/api/feedback" && request.method === "GET") {
     const isAdmin = await isAdminRequest(request, env);
     const sessionUser = dbConfigured ? await getSessionUser(request, env) : null;
@@ -940,10 +1001,9 @@ export async function handleFeedbackApi(request, env) {
     const typeFilter = url.searchParams.get("type") || "all";
     const statusFilter = url.searchParams.get("status") || "all";
     const pluginFilter = url.searchParams.get("plugin") || "all";
-    const scope = url.searchParams.get("scope") || "all";
     const myStats = sessionUser ? await getUserFeedbackStats(env.DB, sessionUser.id) : { total: 0, unread: 0 };
 
-    if (scope === "mine" && !sessionUser) {
+    if (!isAdmin && !sessionUser) {
       return jsonResponse({
         configured: true,
         storage: { db: true, r2: bucketConfigured, admin: adminConfigured },
@@ -957,7 +1017,7 @@ export async function handleFeedbackApi(request, env) {
     const conditions = [];
     const binds = [];
 
-    if (scope === "mine" && sessionUser) {
+    if (!isAdmin) {
       conditions.push("user_id = ?");
       binds.push(sessionUser.id);
     }
@@ -966,7 +1026,7 @@ export async function handleFeedbackApi(request, env) {
       binds.push(typeFilter);
     }
     if (VALID_STATUSES.has(statusFilter)) {
-      conditions.push("status = ?");
+      conditions.push("COALESCE(json_extract(review_json, '$.status'), status) = ?");
       binds.push(statusFilter);
     }
     if (VALID_PLUGIN_IDS.has(pluginFilter)) {
@@ -975,7 +1035,7 @@ export async function handleFeedbackApi(request, env) {
     }
 
     const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
-    const sql = `SELECT * FROM feedback_items ${where} ORDER BY created_at DESC LIMIT 100`;
+    const sql = `SELECT * FROM feedback_items ${where} ORDER BY updated_at DESC, created_at DESC LIMIT 100`;
     const stmt = binds.length > 0 ? env.DB.prepare(sql).bind(...binds) : env.DB.prepare(sql);
     const result = await stmt.all();
     const rows = Array.isArray(result && result.results) ? result.results : [];
@@ -1038,19 +1098,8 @@ export async function handleFeedbackApi(request, env) {
       return jsonResponse({ error: `最多只能附带 ${MAX_ATTACHMENTS} 个文件` }, 400);
     }
 
-    const safeAttachments = [];
-    for (const att of rawAttachments) {
-      if (!att || typeof att.key !== "string" || !SAFE_MEDIA_KEY_RE.test(att.key) || att.key.includes("..")) {
-        return jsonResponse({ error: "存在无效的附件标识" }, 400);
-      }
-      safeAttachments.push({
-        key: att.key,
-        name: String(att.name || "attachment").slice(0, 120),
-        mime: String(att.mime || "application/octet-stream").slice(0, 80),
-        size: Math.max(0, Math.min(MAX_FILE_BYTES, Number(att.size) || 0)),
-        kind: ["image", "video", "file"].includes(att.kind) ? att.kind : "file"
-      });
-    }
+    const safeAttachments = await readUploadedAttachments(env.FEEDBACK_BUCKET, rawAttachments);
+    if (!safeAttachments) return jsonResponse({ error: "附件凭证无效，请重新上传" }, 400);
 
     const id = randomId(type === "bug" ? "bug" : "feat");
     const trackingCode = generateTrackingCode();
@@ -1107,6 +1156,33 @@ export async function handleFeedbackApi(request, env) {
     return jsonResponse({ ok: true, item: serializeFeedbackRow(row, userId, true) }, 201);
   }
 
+  const supplementMatch = path.match(/^\/api\/feedback\/([A-Za-z0-9_-]+)\/attachments$/);
+  if (supplementMatch && request.method === "POST") {
+    const user = await getSessionUser(request, env);
+    if (!user) return jsonResponse({ error: "请登录并绑定该反馈后补传附件" }, 401);
+    await ensureSchema(env.DB);
+    const id = supplementMatch[1];
+    const row = await env.DB.prepare("SELECT * FROM feedback_items WHERE id = ?").bind(id).first();
+    if (!row || row.user_id !== user.id) return jsonResponse({ error: "未找到反馈" }, 404);
+
+    const body = await request.json().catch(() => null);
+    const attachments = await readUploadedAttachments(env.FEEDBACK_BUCKET, Array.isArray(body?.attachments) ? body.attachments : []);
+    if (!attachments?.length) return jsonResponse({ error: "请选择有效的附件" }, 400);
+    const existing = JSON.parse(row.attachments_json || "[]");
+    const added = attachments.filter(att => !existing.some(saved => saved.key === att.key));
+    if (existing.length + added.length > MAX_ATTACHMENTS) {
+      return jsonResponse({ error: `每条反馈最多附带 ${MAX_ATTACHMENTS} 个文件` }, 400);
+    }
+    if (!added.length) return jsonResponse({ item: serializeFeedbackRow(row, user.id) });
+    const now = new Date().toISOString();
+    const next = JSON.stringify([...existing, ...added.map(att => ({ ...att, addedAt: now }))]);
+    const result = await env.DB.prepare(
+      "UPDATE feedback_items SET attachments_json = ?, updated_at = ? WHERE id = ? AND user_id = ? AND attachments_json = ?"
+    ).bind(next, now, id, user.id, row.attachments_json).run();
+    if (!result.meta?.changes) return jsonResponse({ error: "附件列表已更新，请重试" }, 409);
+    return jsonResponse({ item: serializeFeedbackRow({ ...row, attachments_json: next, updated_at: now }, user.id) });
+  }
+
   // PATCH / DELETE /api/feedback/:id — Developer ONLY
   const itemMatch = path.match(/^\/api\/feedback\/([A-Za-z0-9_-]+)$/);
   if (itemMatch) {
@@ -1135,36 +1211,37 @@ export async function handleFeedbackApi(request, env) {
         return jsonResponse({ error: "该反馈记录不存在" }, 404);
       }
 
-      const nextStatus = body.status !== undefined ? String(body.status).trim() : existing.status;
-      if (!VALID_STATUSES.has(nextStatus)) {
-        return jsonResponse({ error: "无效的审核状态" }, 400);
+      const current = serializeFeedbackRow(existing);
+      const status = body?.status ?? current.status;
+      const priority = body?.priority ?? current.priority;
+      const note = body?.devNote === undefined ? current.devNote : String(body.devNote || "").trim().slice(0, 2000);
+      const rejectionReason = status === "rejected" ? String(body?.rejectionReason ?? current.rejectionReason).trim().slice(0, 500) : "";
+      const deadline = priority === "urgent" ? (body?.deadline ?? current.deadline) : "";
+      if (!VALID_STATUSES.has(status) || !PRIORITIES.has(priority)) {
+        return jsonResponse({ error: "无效的处理状态或优先级" }, 400);
+      }
+      if (deadline !== "" && (typeof deadline !== "string" || !Number.isFinite(Date.parse(deadline)) ||
+          new Date(deadline).toISOString() !== deadline)) {
+        return jsonResponse({ error: "无效的完成时间" }, 400);
+      }
+      if (status === current.status && priority === current.priority && deadline === current.deadline && note === current.devNote && rejectionReason === current.rejectionReason) {
+        return jsonResponse({ ok: true, item: serializeFeedbackRow(existing, "", true) });
       }
 
-      const nextDevNote =
-        body.devNote !== undefined
-          ? String(body.devNote || "").trim().slice(0, 2000)
-          : existing.dev_note || "";
-      const now = new Date().toISOString();
-
-      await env.DB.prepare(
-        "UPDATE feedback_items SET status = ?, dev_note = ?, dev_updated_at = ?, updated_at = ? WHERE id = ?"
-      )
-        .bind(nextStatus, nextDevNote, now, now, id)
-        .run();
-
+      const now = new Date(Math.max(Date.now(), (Date.parse(existing.dev_updated_at) || 0) + 1)).toISOString();
+      const review = JSON.stringify({
+        status, priority, deadline, rejectionReason,
+        history: [...current.history, { at: now, status, priority, deadline, rejectionReason, note }]
+      });
+      const result = await env.DB.prepare(
+        "UPDATE feedback_items SET review_json = ?, dev_note = ?, dev_updated_at = ?, updated_at = ? WHERE id = ? AND review_json = ?"
+      ).bind(review, note, now, now, id, existing.review_json || "{}").run();
+      if (!result.meta?.changes) return jsonResponse({ error: "审核记录已有更新，请重新打开详情" }, 409);
       return jsonResponse({
         ok: true,
-        item: serializeFeedbackRow(
-          {
-            ...existing,
-            status: nextStatus,
-            dev_note: nextDevNote,
-            dev_updated_at: now,
-            updated_at: now
-          },
-          "",
-          true
-        )
+        item: serializeFeedbackRow({
+          ...existing, review_json: review, dev_note: note, dev_updated_at: now, updated_at: now
+        }, "", true)
       });
     }
 

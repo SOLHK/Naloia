@@ -2167,3 +2167,20 @@
     background: transparent;
   }
 }
+
+.feedback-history summary {
+  cursor: pointer;
+  font-weight: var(--weight-semibold);
+}
+
+.feedback-history .dev-reply-box {
+  white-space: pre-wrap;
+}
+
+#fb-detail-body input[type="file"],
+#fb-detail-body input[type="datetime-local"] {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 44px;
+  font-size: 16px;
+}

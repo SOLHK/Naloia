@@ -35,6 +35,7 @@ function createMockD1() {
               contact: args[7],
               status: "pending",
               dev_note: "",
+              review_json: "{}",
               attachments_json: args[8],
               user_id: args[9],
               author_name: args[10],
@@ -44,20 +45,23 @@ function createMockD1() {
               created_at: args[13],
               updated_at: args[14]
             });
-          } else if (/^UPDATE feedback_items SET status =/i.test(sql)) {
-            const target = rows.find((r) => r.id === args[4]);
-            if (target) {
-              target.status = args[0];
-              target.dev_note = args[1];
-              target.dev_updated_at = args[2];
-              target.updated_at = args[3];
-            }
+          } else if (/^UPDATE feedback_items SET review_json/i.test(sql)) {
+            const target = rows.find(r => r.id === args[4] && r.review_json === args[5]);
+            if (target) Object.assign(target, {
+              review_json: args[0], dev_note: args[1], dev_updated_at: args[2], updated_at: args[3]
+            });
+            return { meta: { changes: Number(Boolean(target)) } };
+          } else if (/^UPDATE feedback_items SET attachments_json/i.test(sql)) {
+            const target = rows.find(r => r.id === args[2] && r.user_id === args[3] && r.attachments_json === args[4]);
+            if (target) Object.assign(target, { attachments_json: args[0], updated_at: args[1] });
+            return { meta: { changes: Number(Boolean(target)) } };
           } else if (/^UPDATE feedback_items SET user_id =/i.test(sql)) {
-            const target = rows.find((r) => r.id === args[2]);
+            const target = rows.find((r) => r.id === args[2] && !r.user_id);
             if (target) {
               target.user_id = args[0];
               target.author_name = args[1];
             }
+            return { meta: { changes: Number(Boolean(target)) } };
           } else if (/^UPDATE feedback_items SET user_seen_at = \? WHERE id = \? AND user_id = \?/i.test(sql)) {
             const target = rows.find((r) => r.id === args[1] && r.user_id === args[2]);
             if (target) {
@@ -131,9 +135,9 @@ function createMockD1() {
             const val = args[argIdx++];
             filtered = filtered.filter((r) => r.type === val);
           }
-          if (/status = \?/i.test(sql)) {
+          if (/json_extract\(review_json/i.test(sql)) {
             const val = args[argIdx++];
-            filtered = filtered.filter((r) => r.status === val);
+            filtered = filtered.filter((r) => (JSON.parse(r.review_json).status || r.status) === val);
           }
           if (/plugin_id = \?/i.test(sql)) {
             const val = args[argIdx++];
@@ -161,6 +165,7 @@ function createMockR2() {
         customMetadata: opts.customMetadata || {}
       });
     },
+    async head(key) { return store.get(key) || null; },
     async get(key, opts = {}) {
       const entry = store.get(key);
       if (!entry) return null;
@@ -246,14 +251,6 @@ test("developer login issues signed HttpOnly cookie and gates PATCH/DELETE revie
   const { attachment } = await uploadRes.json();
   assert.equal(attachment.kind, "image");
 
-  // Media fetch supports Range requests (206) for video/image streaming
-  const rangeRes = await handleFeedbackApi(
-    new Request(`https://straa.cn${attachment.url}`, { headers: { range: "bytes=0-3" } }),
-    env
-  );
-  assert.equal(rangeRes.status, 206);
-  assert.equal(rangeRes.headers.get("content-range"), "bytes 0-3/8");
-
   // Public user submits a bug with the uploaded attachment
   const createRes = await handleFeedbackApi(
     new Request("https://straa.cn/api/feedback", {
@@ -274,6 +271,17 @@ test("developer login issues signed HttpOnly cookie and gates PATCH/DELETE revie
   assert.equal(createRes.status, 201);
   const { item } = await createRes.json();
   assert.equal(item.status, "pending");
+
+  const anonymousMedia = await handleFeedbackApi(new Request(`https://straa.cn${item.attachments[0].url}`), env);
+  assert.equal(anonymousMedia.status, 404);
+  assert.equal((await (await handleFeedbackApi(new Request("https://straa.cn/api/feedback?scope=all"), env)).json()).items.length, 0);
+  // Media fetch supports Range requests (206) for video/image streaming
+  const rangeRes = await handleFeedbackApi(
+    new Request(`https://straa.cn${item.attachments[0].url}`, { headers: { cookie: cookiePair, range: "bytes=0-3" } }),
+    env
+  );
+  assert.equal(rangeRes.status, 206);
+  assert.equal(rangeRes.headers.get("content-range"), "bytes 0-3/8");
 
   // Unauthenticated user CANNOT review (401)
   const unauthPatch = await handleFeedbackApi(
@@ -336,7 +344,7 @@ test("user registration, optional anonymous submission claim, and developer upda
   assert.equal(anonRes.status, 201);
   const anonJson = await anonRes.json();
   const anonItem = anonJson.item;
-  assert.match(anonItem.trackingCode, /^NL-[A-Z0-9]{6}$/);
+  assert.match(anonItem.trackingCode, /^NL-[A-Z0-9]{12}$/);
   assert.equal(anonItem.authorName, "匿名用户");
 
   // 2. Public lookup by tracking code works without login
@@ -426,6 +434,53 @@ test("user registration, optional anonymous submission claim, and developer upda
   const afterSeenJson = await afterSeenRes.json();
   assert.equal(afterSeenJson.myStats.unread, 0);
   assert.equal(afterSeenJson.items[0].hasUpdate, false);
+
+  const request = (suffix, cookie, method = "GET", body) => handleFeedbackApi(
+    new Request(`https://straa.cn/api/feedback${suffix}`, {
+      method, headers: { cookie, "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body)
+    }), env
+  );
+  const other = await handleUserAuth(new Request("https://straa.cn/api/auth/register", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ username: "bob", password: "user-pass-123" })
+  }), env);
+  const otherCookie = other.headers.get("set-cookie").split(";")[0];
+  assert.deepEqual((await (await request("?scope=all", otherCookie)).json()).items, []);
+  assert.equal((await request(`/track?code=${anonItem.trackingCode}`, otherCookie)).status, 404);
+
+  const deadline = "2027-02-02T08:30:00.000Z";
+  assert.equal((await request(`/${anonItem.id}`, adminCookie, "PATCH", { priority: "urgent", deadline })).status, 200);
+  const urgent = (await (await request("", userCookie)).json()).items[0];
+  assert.equal(urgent.status, "in_progress");
+  assert.equal(urgent.priority, "urgent");
+  assert.equal(urgent.deadline, deadline);
+  assert.equal(urgent.hasUpdate, true);
+  assert.equal(urgent.history.length, 2);
+  await request(`/${anonItem.id}`, adminCookie, "PATCH", {
+    status: "rejected", rejectionReason: "当前反馈缺少可复现步骤"
+  });
+  const rejected = (await (await request("?status=rejected", userCookie)).json()).items[0];
+  assert.equal(rejected.rejectionReason, "当前反馈缺少可复现步骤");
+  assert.equal(rejected.history.length, 3);
+  assert.equal(rejected.history.at(-1).at, rejected.devUpdatedAt);
+
+  const fd = new FormData();
+  fd.append("file", new File(["test log"], "playback.log", { type: "text/plain" }));
+  const log = (await (await handleFeedbackApi(new Request("https://straa.cn/api/feedback/upload", {
+    method: "POST", body: fd
+  }), env)).json()).attachment;
+  const uploadPath = `/${anonItem.id}/attachments`;
+  assert.equal((await request(uploadPath, otherCookie, "POST", { attachments: [log] })).status, 404);
+  assert.equal((await request(uploadPath, userCookie, "POST", { attachments: [{ key: log.key }] })).status, 400);
+  const supplemented = (await (await request(uploadPath, userCookie, "POST", { attachments: [log] })).json()).item;
+  assert.equal(supplemented.id, anonItem.id);
+  assert.equal(supplemented.attachments.length, 1);
+  assert.equal(supplemented.attachments[0].uploadToken, undefined);
+  assert.equal((await request(uploadPath, userCookie, "POST", { attachments: [log] })).status, 200);
+  const mediaPath = supplemented.attachments[0].url.slice("/api/feedback".length);
+  assert.equal((await request(mediaPath, userCookie)).status, 200);
+  assert.equal((await request(mediaPath, otherCookie)).status, 404);
 
   // 7. Logout clears session and wrong password fails
   const logoutRes = await handleUserAuth(

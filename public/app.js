@@ -16,7 +16,6 @@ const state = {
   feedbackConfigured: true,
   feedbackStorage: { db: true, r2: true, admin: true },
   feedbackItems: [],
-  feedbackScopeFilter: "all",
   feedbackTypeFilter: "all",
   feedbackPluginFilter: "all",
   feedbackStatusFilter: "all",
@@ -71,8 +70,29 @@ const STATUS_META = {
   planned: { label: "已采纳 · 计划开发", cls: "fb-status--planned" },
   in_progress: { label: "开发中", cls: "fb-status--in_progress" },
   completed: { label: "已修复 / 已上线", cls: "fb-status--completed" },
+  needs_info: { label: "待补充资料", cls: "fb-status--planned" },
+  reproducing: { label: "排查复现中", cls: "fb-status--in_progress" },
+  confirmed: { label: "已确认", cls: "fb-status--planned" },
+  testing: { label: "验证中", cls: "fb-status--in_progress" },
+  awaiting_release: { label: "待发布", cls: "fb-status--planned" },
+  duplicate: { label: "重复反馈", cls: "fb-status--declined" },
+  not_reproduced: { label: "暂未复现", cls: "fb-status--pending" },
+  rejected: { label: "已驳回", cls: "fb-status--declined" },
   declined: { label: "不予开发", cls: "fb-status--declined" }
 };
+
+const PRIORITY_LABELS = { normal: "普通", low: "低", high: "高", urgent: "紧急" };
+const STATUS_FILTER = document.getElementById("feedback-status-filter");
+STATUS_FILTER.replaceChildren(...Object.entries({
+  all: { label: "全部状态" }, ...STATUS_META
+}).map(([value, meta]) => el("option", { value, textContent: meta.label })));
+
+function feedbackTime(iso) {
+  return new Intl.DateTimeFormat("zh-CN", {
+    year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+  }).format(new Date(iso));
+}
 
 const ICON_SVG = {
   fanqiex: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>`,
@@ -770,11 +790,11 @@ function buildCommandItems(query) {
     {
       group: "反馈与需求",
       title: state.isAdmin ? "打开开发者反馈工作台" : "打开反馈与功能需求看板",
-      sub: "查看全部 Bug 反馈与功能排期",
+      sub: "查看反馈和处理进度",
       keywords: "board 看板 反馈 需求 后台",
       action: () => {
         closeCommandPalette();
-        openFeedbackBoard("all");
+        openFeedbackBoard();
       }
     },
     ...(!state.isAdmin ? [
@@ -785,7 +805,7 @@ function buildCommandItems(query) {
         keywords: "user login account 我的 反馈 进度 通知 登录 注册",
         action: () => {
           closeCommandPalette();
-          if (state.user) openFeedbackBoard("mine");
+          if (state.user) openFeedbackBoard();
           else openUserAuth("login");
         }
       },
@@ -1102,24 +1122,10 @@ async function syncReleases(forceRefresh = false) {
 /* ==========================================================================
    Feedback Board, Uploads & Developer Review
    ========================================================================== */
-function setFeedbackScope(scope) {
-  state.feedbackScopeFilter = !state.isAdmin && scope === "mine" ? "mine" : "all";
-  const seg = document.getElementById("feedback-scope-segmented");
-  if (seg) {
-    for (const btn of seg.querySelectorAll("button[data-fb-scope]")) {
-      btn.setAttribute("aria-pressed", btn.getAttribute("data-fb-scope") === state.feedbackScopeFilter ? "true" : "false");
-    }
-  }
-  requestAnimationFrame(() => updateGenericSegmentIndicator("feedback-scope-segmented", "feedback-scope-indicator"));
-}
-
-function openFeedbackBoard(initialScope = null) {
+function openFeedbackBoard() {
   if (!state.feedbackBoardOpen) {
     state.previousFocusEl = document.activeElement;
     document.querySelector(".board-modal__body").scrollTop = 0;
-  }
-  if (initialScope === "mine" || initialScope === "all") {
-    setFeedbackScope(initialScope);
   }
   state.feedbackBoardOpen = true;
   const root = document.getElementById("feedback-board-root");
@@ -1133,7 +1139,6 @@ function openFeedbackBoard(initialScope = null) {
   updateUserAccountUI();
   fetchFeedbackList();
   requestAnimationFrame(() => {
-    updateGenericSegmentIndicator("feedback-scope-segmented", "feedback-scope-indicator");
     updateGenericSegmentIndicator("feedback-type-segmented", "feedback-type-indicator");
     if (!state.activeFeedbackId) dialog?.focus();
   });
@@ -1194,12 +1199,6 @@ function updateUserAccountUI() {
     boardUserBtn.textContent = user ? `@${user.displayName || user.username} · 退出` : "用户登录";
   }
 
-  const scopeMineBadge = document.getElementById("scope-mine-badge");
-  if (scopeMineBadge) {
-    scopeMineBadge.textContent = unread > 99 ? "99+" : String(unread);
-    scopeMineBadge.hidden = !(user && unread > 0);
-  }
-
   const updateBanner = document.getElementById("user-update-banner");
   const updateBannerTitle = document.getElementById("user-update-banner-title");
   if (updateBanner) {
@@ -1220,20 +1219,19 @@ function updateAdminButtonUI() {
   document.getElementById("feedback-board-root").dataset.admin = String(isAdmin);
   const btn = document.getElementById("admin-auth-btn");
   btn.textContent = isAdmin ? "退出开发者" : "开发者登录";
-  document.getElementById("feedback-heading").textContent = isAdmin ? "反馈工作台" : "反馈与功能需求";
-  document.getElementById("hero-board-btn-label").textContent = isAdmin ? "打开反馈工作台" : "反馈看板";
+  document.getElementById("feedback-heading").textContent = isAdmin ? "反馈工作台" : "我的反馈";
+  document.getElementById("hero-board-btn-label").textContent = isAdmin ? "打开反馈工作台" : "我的反馈";
   document.getElementById("nav-feedback-label").textContent = isAdmin ? "反馈工作台" : "反馈与需求";
   document.getElementById("hero-feedback-desc").textContent = isAdmin
     ? "查看 Bug 和功能需求，更新处理状态与公开回复"
     : "免登录提交 Bug · 登录后追踪修复与采纳进度";
   for (const id of [
     "open-bug-btn", "open-feature-btn", "board-user-auth-btn", "feedback-board-desc",
-    "feedback-scope-segmented", "feedback-track-form", "hero-feedback-submit-actions",
+    "feedback-track-form", "hero-feedback-submit-actions",
     "hero-my-feedback-btn", "topbar-user-btn"
   ]) {
     document.getElementById(id).hidden = isAdmin;
   }
-  if (isAdmin && state.feedbackScopeFilter !== "all") setFeedbackScope("all");
 }
 
 function renderFeedbackGrid() {
@@ -1252,12 +1250,12 @@ function renderFeedbackGrid() {
     return;
   }
 
-  if (state.feedbackScopeFilter === "mine" && !state.user) {
+  if (!state.isAdmin && !state.user) {
     grid.replaceChildren(
       el("div", { className: "feedback-empty" }, [
         el("strong", { textContent: "登录账号以查看你的反馈与需求后续进度" }),
         el("span", {
-          textContent: "未登录也可以直接提交 Bug；登录或注册后可自动汇总你提交过的记录，并在开发者更新状态（已规划 / 开发中 / 已修复 / 不予采纳）或回复时收到提示。"
+          textContent: "未登录也可以直接提交 Bug；登录后查看自己的反馈。匿名提交可以用回执码绑定，绑定后即可补传日志并接收站内更新。"
         }),
         el("div", { className: "section__actions" }, [
           el("button", {
@@ -1278,7 +1276,7 @@ function renderFeedbackGrid() {
     return;
   }
 
-  const items = state.feedbackItems;
+  const items = state.isAdmin ? state.feedbackItems : state.feedbackItems.filter(item => item.isMine);
   if (items.length === 0 && state.isAdmin) {
     grid.replaceChildren(el("div", { className: "feedback-empty", textContent: "当前筛选下没有反馈。" }));
     return;
@@ -1288,9 +1286,7 @@ function renderFeedbackGrid() {
       el("div", { className: "feedback-empty" }, [
         el("span", {
           textContent:
-            state.feedbackScopeFilter === "mine"
-              ? "你当前还没有关联的反馈或需求记录（如果之前未登录提交，可在上方输入回执码绑定）。"
-              : "当前筛选条件下还没有反馈或需求记录。"
+            "没有符合筛选条件的反馈。匿名提交可用回执码绑定。"
         }),
         el("div", { className: "section__actions" }, [
           el("button", {
@@ -1387,6 +1383,12 @@ function renderFeedbackGrid() {
         head,
         el("h3", { className: "feedback-card__title", textContent: item.title }),
         el("p", { className: "feedback-card__desc", textContent: item.description }),
+        el("div", { className: "feedback-card__meta", textContent: [
+          `#${item.id.slice(-8)}`,
+          item.devUpdatedAt ? `处理于 ${feedbackTime(item.devUpdatedAt)}` : "",
+          item.priority && item.priority !== "normal" ? `${PRIORITY_LABELS[item.priority]}优先级` : "",
+          item.attachments?.some(att => att.addedAt && att.addedAt > (item.devUpdatedAt || "")) ? "有补传附件" : ""
+        ].filter(Boolean).join(" · ") }),
         state.isAdmin ? null : metaRow,
         thumbsRow,
         replyBox
@@ -1434,7 +1436,6 @@ async function fetchFeedbackList() {
   const requestId = ++feedbackRequestId;
   try {
     const params = new URLSearchParams();
-    if (!state.isAdmin && state.feedbackScopeFilter === "mine") params.set("scope", "mine");
     if (state.feedbackTypeFilter !== "all") params.set("type", state.feedbackTypeFilter);
     if (state.feedbackPluginFilter !== "all") params.set("plugin", state.feedbackPluginFilter);
     if (state.feedbackStatusFilter !== "all") params.set("status", state.feedbackStatusFilter);
@@ -1447,7 +1448,6 @@ async function fetchFeedbackList() {
     const data = await res.json();
 
     if (requestId !== feedbackRequestId) return;
-    const scopeChanged = data.isAdmin && params.get("scope") === "mine";
     state.feedbackConfigured = Boolean(data.configured);
     state.feedbackStorage = data.storage || { db: false, r2: false, admin: false };
     state.isAdmin = Boolean(data.isAdmin);
@@ -1457,7 +1457,6 @@ async function fetchFeedbackList() {
 
     updateAdminButtonUI();
     updateUserAccountUI();
-    if (scopeChanged) return fetchFeedbackList();
     updateFeedbackEntryBadges();
     renderFeedbackGrid();
     if (state.activeFeedbackId) {
@@ -1559,6 +1558,16 @@ function renderPendingUploads() {
   list.replaceChildren(...nodes);
 }
 
+async function uploadFeedbackFile(file) {
+  if (file.size > 25 * 1024 * 1024) throw new Error(`${file.name} 超过 25 MB 限制`);
+  const fd = new FormData();
+  fd.append("file", file);
+  const res = await fetch("/api/feedback/upload", { method: "POST", body: fd });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || `上传失败 (${res.status})`);
+  return data.attachment;
+}
+
 async function handleSelectedFiles(fileList) {
   const files = Array.from(fileList || []);
   if (files.length === 0) return;
@@ -1580,14 +1589,7 @@ async function handleSelectedFiles(fileList) {
     renderPendingUploads();
 
     try {
-      const fd = new FormData();
-      fd.append("file", file);
-      const res = await fetch("/api/feedback/upload", { method: "POST", body: fd });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || `上传失败 (${res.status})`);
-      }
-      state.pendingAttachments.push(data.attachment);
+      state.pendingAttachments.push(await uploadFeedbackFile(file));
     } catch (err) {
       showToast(err.message || "附件上传失败");
     } finally {
@@ -1649,7 +1651,7 @@ function renderFeedbackDetail() {
 
   if (titleEl) titleEl.textContent = item.title;
   if (subEl) {
-    const parts = [isBug ? "Bug 反馈" : "功能需求", pluginLabel, formatDate(item.createdAt)];
+    const parts = [isBug ? "Bug 反馈" : "功能需求", pluginLabel, `#${item.id.slice(-8)}`, `提交于 ${feedbackTime(item.createdAt)}`];
     if (item.pluginVersion) parts.push(item.pluginVersion);
     subEl.textContent = parts.join(" · ");
   }
@@ -1758,7 +1760,7 @@ function renderFeedbackDetail() {
           el("div", { className: "asset-row" }, [
             el("div", { className: "asset-row__info" }, [
               el("span", { className: "asset-row__name", title: att.name, textContent: att.name }),
-              el("span", { className: "asset-row__meta", textContent: `日志文件 · ${formatBytes(att.size)}` })
+              el("span", { className: "asset-row__meta", textContent: [`文件 · ${formatBytes(att.size)}`, att.addedAt ? `补传于 ${feedbackTime(att.addedAt)}` : ""].filter(Boolean).join(" · ") })
             ]),
             el("div", { className: "asset-row__actions" }, [
               el("a", { className: "btn btn--sm", href: att.url, download: att.name, textContent: "下载" })
@@ -1786,14 +1788,71 @@ function renderFeedbackDetail() {
     );
   }
 
-  // Public developer reply (when not editing as admin, or also visible)
-  if (!state.isAdmin && item.devNote) {
-    sections.push(
+  let historySection;
+  if (item.history?.length) {
+    const history = [...item.history].reverse().map(event =>
       el("div", { className: "dev-reply-box" }, [
-        el("span", { className: "dev-reply-box__label", textContent: "开发者审核意见" }),
-        el("span", { textContent: item.devNote })
+        el("time", { className: "dev-reply-box__label", datetime: event.at, textContent: feedbackTime(event.at) }),
+        el("strong", { textContent: `${STATUS_META[event.status]?.label || event.status} · ${PRIORITY_LABELS[event.priority] || "普通"}优先级` }),
+        event.deadline ? el("span", { textContent: `计划完成时间 ${feedbackTime(event.deadline)}（本地时间）` }) : null,
+        event.rejectionReason ? el("span", { textContent: `驳回原因：${event.rejectionReason}` }) : null,
+        event.note ? el("span", { textContent: event.note }) : null
       ])
     );
+    historySection = el("details", { className: "form-stack feedback-history", ...(state.isAdmin ? {} : { open: "" }) }, [
+      el("summary", { textContent: `处理记录（${history.length}）` }), ...history
+    ]);
+  }
+
+  if (!state.isAdmin && item.isMine) {
+    const remaining = 6 - item.attachments.length;
+    const input = el("input", { type: "file", multiple: "", className: "input-control",
+      accept: document.getElementById("fb-file-input").accept });
+    const message = el("div", { role: "status", className: "feedback-card__meta",
+      textContent: remaining > 0 ? `可再上传 ${remaining} 个文件，每个不超过 25 MB。` : "这条反馈已达到 6 个附件上限。" });
+    const choose = el("label", { className: "field" }, [
+      el("span", { className: "field__label", textContent: "在这条反馈补传日志或附件" }),
+      remaining > 0 ? input : null,
+      message
+    ]);
+    input.addEventListener("change", async () => {
+      const files = [...input.files];
+      if (!files.length) return;
+      if (files.length > remaining) {
+        message.textContent = `最多还能补传 ${remaining} 个文件，请重新选择。`;
+        input.value = "";
+        return;
+      }
+      input.disabled = true;
+      try {
+        const attachments = [];
+        for (const [index, file] of files.entries()) {
+          message.textContent = `正在上传 ${index + 1}/${files.length}…`;
+          attachments.push(await uploadFeedbackFile(file));
+        }
+        const res = await fetch(`/api/feedback/${encodeURIComponent(item.id)}/attachments`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ attachments })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "补传失败");
+        const index = state.feedbackItems.findIndex(entry => entry.id === item.id);
+        if (index !== -1) state.feedbackItems[index] = data.item;
+        if (state.activeFeedbackId === item.id) renderFeedbackDetail();
+        renderFeedbackGrid();
+        showToast("附件已补传到原反馈");
+      } catch (error) {
+        message.textContent = error.message;
+      } finally {
+        input.value = "";
+        input.disabled = false;
+      }
+    });
+    sections.push(el("div", { className: "admin-review-box" }, [choose]));
+  } else if (!state.isAdmin && item.trackingCode) {
+    sections.push(el("p", { className: "feedback-card__meta",
+      textContent: "登录后用此回执码绑定反馈，即可查看附件、补传日志和接收站内更新。" }));
   }
 
   let reviewActions;
@@ -1804,6 +1863,32 @@ function renderFeedbackDetail() {
       )
     );
     statusSelect.value = item.status;
+    const prioritySelect = el("select", { className: "select-control" },
+      Object.entries(PRIORITY_LABELS).map(([value, textContent]) => el("option", { value, textContent }))
+    );
+    prioritySelect.value = item.priority || "normal";
+    const deadlineInput = el("input", { className: "input-control", type: "datetime-local" });
+    if (item.deadline) {
+      const date = new Date(item.deadline);
+      deadlineInput.value = new Date(date - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    }
+    const deadlineField = el("label", { className: "field" }, [
+      el("span", { className: "field__label", textContent: "计划完成时间（选填，本地时间）" }),
+      deadlineInput
+    ]);
+    const reasonInput = el("textarea", { className: "textarea-control", maxlength: "500",
+      placeholder: "例如：超出插件范围、已有替代方案" });
+    reasonInput.value = item.rejectionReason || "";
+    const reasonField = el("label", { className: "field" }, [
+      el("span", { className: "field__label", textContent: "公开驳回原因（选填）" }), reasonInput
+    ]);
+    const syncReviewFields = () => {
+      deadlineField.hidden = prioritySelect.value !== "urgent";
+      reasonField.hidden = statusSelect.value !== "rejected";
+    };
+    prioritySelect.addEventListener("change", syncReviewFields);
+    statusSelect.addEventListener("change", syncReviewFields);
+    syncReviewFields();
 
     const noteInput = el("textarea", {
       className: "textarea-control",
@@ -1823,7 +1908,14 @@ function renderFeedbackDetail() {
           const res = await fetch(`/api/feedback/${encodeURIComponent(item.id)}`, {
             method: "PATCH",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ status: statusSelect.value, devNote: noteInput.value })
+            body: JSON.stringify({
+              status: statusSelect.value,
+              priority: prioritySelect.value,
+              deadline: prioritySelect.value === "urgent" && deadlineInput.value
+                ? new Date(deadlineInput.value).toISOString() : "",
+              rejectionReason: reasonInput.value,
+              devNote: noteInput.value
+            })
           });
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || "保存失败");
@@ -1869,6 +1961,11 @@ function renderFeedbackDetail() {
           el("span", { className: "field__label", textContent: "处理状态" }),
           statusSelect
         ]),
+        reasonField,
+        el("label", { className: "field" }, [
+          el("span", { className: "field__label", textContent: "优先级" }), prioritySelect
+        ]),
+        deadlineField,
         el("label", { className: "field" }, [
           el("span", { className: "field__label", textContent: "公开回复" }),
           noteInput
@@ -1878,6 +1975,7 @@ function renderFeedbackDetail() {
     reviewActions = [delBtn, saveBtn];
   }
 
+  if (historySection) sections.push(historySection);
   if (bodyEl) bodyEl.replaceChildren(...sections);
 
   if (footerEl) {
@@ -2088,17 +2186,17 @@ function initFeedbackModule() {
   const viewMineBtn = document.getElementById("user-view-mine-btn");
   const markSeenBtn = document.getElementById("user-mark-seen-btn");
 
-  if (navFeedbackBtn) navFeedbackBtn.addEventListener("click", () => openFeedbackBoard("all"));
-  if (heroBoardBtn) heroBoardBtn.addEventListener("click", () => openFeedbackBoard("all"));
+  if (navFeedbackBtn) navFeedbackBtn.addEventListener("click", () => openFeedbackBoard());
+  if (heroBoardBtn) heroBoardBtn.addEventListener("click", () => openFeedbackBoard());
   if (heroMyBtn) {
     heroMyBtn.addEventListener("click", () => {
-      if (state.user) openFeedbackBoard("mine");
+      if (state.user) openFeedbackBoard();
       else openUserAuth("login");
     });
   }
   if (topbarUserBtn) {
     topbarUserBtn.addEventListener("click", () => {
-      if (state.user) openFeedbackBoard("mine");
+      if (state.user) openFeedbackBoard();
       else openUserAuth("login");
     });
   }
@@ -2110,7 +2208,6 @@ function initFeedbackModule() {
   }
   if (viewMineBtn) {
     viewMineBtn.addEventListener("click", () => {
-      setFeedbackScope("mine");
       fetchFeedbackList();
     });
   }
@@ -2125,17 +2222,6 @@ function initFeedbackModule() {
     adminBtn.addEventListener("click", () => {
       if (state.isAdmin) logoutAdmin();
       else openAdminLogin();
-    });
-  }
-
-  // Board segmented scope filter (all vs mine)
-  const scopeSeg = document.getElementById("feedback-scope-segmented");
-  if (scopeSeg) {
-    scopeSeg.addEventListener("click", (e) => {
-      const btn = e.target.closest("button[data-fb-scope]");
-      if (!btn) return;
-      setFeedbackScope(btn.getAttribute("data-fb-scope") || "all");
-      fetchFeedbackList();
     });
   }
 
@@ -2187,7 +2273,6 @@ function initFeedbackModule() {
         if (!res.ok) throw new Error(data.error || "绑定失败");
         trackInput.value = "";
         showToast("已绑定到你的账号");
-        setFeedbackScope("mine");
         await fetchFeedbackList();
       } catch (err) {
         showToast(err.message || "绑定失败");
@@ -2416,7 +2501,7 @@ function initFeedbackModule() {
         clearSavedTrackingCodes();
         if (passwordEl) passwordEl.value = "";
         closeUserAuth();
-        openFeedbackBoard("mine");
+        openFeedbackBoard();
 
         const claimMsg = data.claimedCount > 0 ? `，已自动关联 ${data.claimedCount} 条历史反馈` : "";
         showToast(`${isReg ? "注册成功" : "登录成功"}${claimMsg}`);
@@ -2462,7 +2547,7 @@ function initFeedbackModule() {
         if (!res.ok) throw new Error(data.error || "验证失败");
         state.isAdmin = true;
         closeAdminLogin();
-        openFeedbackBoard("all");
+        openFeedbackBoard();
         if (state.activeFeedbackId) renderFeedbackDetail();
         showToast("已进入开发者审核模式");
       } catch (err) {
@@ -2477,6 +2562,9 @@ function initFeedbackModule() {
   }
 
   fetchFeedbackList();
+  window.setInterval(() => {
+    if (state.user && !state.isAdmin && !state.activeFeedbackId && !document.hidden) fetchFeedbackList();
+  }, 30000);
 }
 
 initThemeToggle();

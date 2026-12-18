@@ -18,7 +18,7 @@
         } catch (e) {}
       })();
     </script>
-    <link rel="stylesheet" href="styles/main.css?v=20261217c" />
+    <link rel="stylesheet" href="styles/main.css?v=20261218a" />
   </head>
   <body>
     <header class="topbar">
@@ -616,7 +616,7 @@
       <div class="board-modal" id="fb-board-dialog" tabindex="-1">
         <div class="board-modal__header">
           <div class="board-modal__title-wrap">
-            <h2 class="board-modal__title" id="feedback-heading">反馈与功能需求</h2>
+            <h2 class="board-modal__title" id="feedback-heading">我的反馈</h2>
             <p class="board-modal__desc" id="feedback-board-desc">
               免登录提交 Bug（支持截图/视频/日志），登录后追踪开发进度。
             </p>
@@ -662,15 +662,6 @@
           <div class="board-modal__toolbar">
             <div class="feedback-toolbar">
               <div class="feedback-toolbar__left">
-                <div class="segmented" role="group" aria-label="查看范围" id="feedback-scope-segmented">
-                  <div class="segmented__indicator" id="feedback-scope-indicator" aria-hidden="true"></div>
-                  <button class="segmented__btn" type="button" data-fb-scope="all" aria-pressed="true">全部反馈</button>
-                  <button class="segmented__btn" type="button" data-fb-scope="mine" aria-pressed="false">
-                    <span>我的提交</span>
-                    <span class="nav-badge nav-badge--alert" id="scope-mine-badge" hidden></span>
-                  </button>
-                </div>
-
                 <div class="segmented" role="group" aria-label="按反馈类型筛选" id="feedback-type-segmented">
                   <div class="segmented__indicator" id="feedback-type-indicator" aria-hidden="true"></div>
                   <button class="segmented__btn" type="button" data-fb-type="all" aria-pressed="true">全部</button>
@@ -1018,6 +1009,6 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite" data-visible="false"></div>
 
-    <script type="module" src="app.js?v=20261217c"></script>
+    <script type="module" src="app.js?v=20261218a"></script>
   </body>
 </html>
