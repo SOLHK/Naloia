@@ -77,7 +77,7 @@ const STATUS_META = {
   awaiting_release: { label: "待发布", cls: "fb-status--planned" },
   duplicate: { label: "重复反馈", cls: "fb-status--declined" },
   not_reproduced: { label: "暂未复现", cls: "fb-status--pending" },
-  rejected: { label: "已驳回", cls: "fb-status--declined" },
+  rejected: { label: "驳回", cls: "fb-status--declined" },
   declined: { label: "不予开发", cls: "fb-status--declined" }
 };
 
