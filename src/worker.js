@@ -9,7 +9,7 @@ import {
   isInstallableAsset,
   isPluginArtifact
 } from "./plugins.js";
-import { handleAdminAuth, handleUserAuth, handleFeedbackApi } from "./feedback.js";
+import { cleanupExpiredAttachments, handleAdminAuth, handleUserAuth, handleFeedbackApi } from "./feedback.js";
 
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9._+-]+$/;
 const NUMERIC_ID_RE = /^[0-9]+$/;
@@ -480,6 +480,11 @@ export async function handleArtifactDownloadProxy(request, env, ctx = null, fetc
 }
 
 export default {
+  async scheduled(controller, env) {
+    const { cleaned } = await cleanupExpiredAttachments(env, controller.scheduledTime);
+    console.log(`Expired feedback attachments cleared from ${cleaned} ticket(s)`);
+  },
+
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
 

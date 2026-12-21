@@ -18,7 +18,7 @@
         } catch (e) {}
       })();
     </script>
-    <link rel="stylesheet" href="styles/main.css?v=20261218a" />
+    <link rel="stylesheet" href="styles/main.css?v=20261221a" />
   </head>
   <body>
     <header class="topbar">
@@ -47,6 +47,11 @@
         </nav>
 
         <div class="topbar__actions">
+          <button class="reward-trigger reward-trigger--nav" type="button" data-reward-open aria-haspopup="dialog" aria-label="请作者喝咖啡">
+            <span aria-hidden="true">☕</span>
+            <span class="reward-trigger__full">请作者喝咖啡</span>
+            <span class="reward-trigger__short">赞赏</span>
+          </button>
           <button
             class="cmd-trigger"
             type="button"
@@ -682,12 +687,12 @@
 
                 <select class="select-compact" id="feedback-status-filter" aria-label="按审核状态筛选">
                   <option value="all">全部状态</option>
-                  <option value="pending">待审核</option>
-                  <option value="planned">计划开发</option>
-                  <option value="in_progress">开发中</option>
-                  <option value="completed">已修复 / 已上线</option>
-                  <option value="declined">不予开发</option>
                 </select>
+                <select class="select-compact" id="feedback-scope-filter" aria-label="反馈可见范围" hidden>
+                  <option value="all">全部可见反馈</option>
+                  <option value="mine">我的反馈</option>
+                </select>
+                <button class="btn btn--sm" type="button" id="feedback-cleanup-btn" hidden>立即清理过期附件</button>
               </div>
             </div>
 
@@ -1007,8 +1012,57 @@
       </div>
     </div>
 
+    <button class="reward-trigger reward-trigger--floating" type="button" data-reward-open aria-haspopup="dialog" aria-label="请作者喝咖啡">
+      <span aria-hidden="true">☕</span>
+      <span class="reward-trigger__full">请作者喝咖啡</span>
+      <span class="reward-trigger__short">打赏</span>
+    </button>
+
+    <dialog class="site-dialog" id="reward-dialog" aria-labelledby="reward-title">
+      <div class="site-dialog__content">
+        <form method="dialog" class="site-dialog__close">
+          <button class="icon-btn icon-btn--ghost" type="submit" aria-label="关闭赞赏弹窗">×</button>
+        </form>
+        <h2 id="reward-title">请作者喝咖啡</h2>
+        <p class="site-dialog__hint">插件免费使用，赞赏完全自愿。</p>
+        <div class="reward-tabs" role="tablist" aria-label="赞赏方式">
+          <button class="btn btn--sm" role="tab" type="button" id="reward-wechat-tab" aria-selected="true" aria-controls="reward-wechat">微信赞赏</button>
+          <button class="btn btn--sm" role="tab" type="button" id="reward-alipay-tab" aria-selected="false" aria-controls="reward-alipay" tabindex="-1">支付宝打赏</button>
+        </div>
+        <div class="reward-panel" id="reward-wechat" role="tabpanel" aria-labelledby="reward-wechat-tab">
+          <img class="reward-code" src="images/wechat-reward.jpg" width="1152" height="1152" alt="Steam 的微信赞赏码" loading="lazy" />
+          <p>微信扫码请作者喝杯咖啡，感谢支持！</p>
+          <p class="reward-touch-hint">长按识别赞赏码</p>
+        </div>
+        <div class="reward-panel" id="reward-alipay" role="tabpanel" aria-labelledby="reward-alipay-tab" hidden>
+          <div class="reward-code reward-code--alipay">
+            <canvas id="reward-alipay-code" role="img" aria-label="支付宝打赏二维码"></canvas>
+          </div>
+          <div class="reward-actions">
+            <a class="btn btn--primary btn--sm" id="reward-alipay-link" href="https://qr.alipay.com/fkx15746koeaejfjaavko8f">打开支付宝打赏</a>
+            <button class="btn btn--sm" type="button" id="reward-copy-link">复制链接</button>
+          </div>
+          <input class="input-control input-control--sm" id="reward-copy-fallback" aria-label="支付宝打赏链接" readonly hidden />
+          <p id="reward-copy-status" role="status" class="site-dialog__hint"></p>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="site-dialog" id="feedback-success-dialog" aria-labelledby="feedback-success-title">
+      <div class="site-dialog__content">
+        <form method="dialog" class="site-dialog__close">
+          <button class="icon-btn icon-btn--ghost" type="submit" aria-label="关闭提交成功弹窗">×</button>
+        </form>
+        <h2 id="feedback-success-title">反馈已提交</h2>
+        <p id="feedback-success-message" class="site-dialog__hint"></p>
+        <button class="reward-trigger reward-trigger--success" type="button" data-reward-open aria-haspopup="dialog">
+          如果插件对你有帮助，欢迎请作者喝杯咖啡 ☕
+        </button>
+      </div>
+    </dialog>
+
     <div class="toast" id="toast" role="status" aria-live="polite" data-visible="false"></div>
 
-    <script type="module" src="app.js?v=20261218b"></script>
+    <script type="module" src="app.js?v=20261221a"></script>
   </body>
 </html>

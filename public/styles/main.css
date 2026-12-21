@@ -1,6 +1,210 @@
 @import url("./tokens.css");
 @import url("./base.css");
 
+/* Reward entries and centered dialogs */
+.reward-trigger {
+  --reward-fill: light-dark(#fff2d6, #3b2c17);
+  --reward-ink: light-dark(#684409, #ffd68d);
+  --reward-border: light-dark(#eacb91, #6f512a);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1-5);
+  min-height: 32px;
+  padding: var(--space-1) var(--space-2-5);
+  border: 1px solid var(--reward-border);
+  border-radius: var(--radius-pill);
+  background: var(--reward-fill);
+  color: var(--reward-ink);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  cursor: pointer;
+}
+
+.reward-trigger--nav,
+.reward-trigger--floating {
+  white-space: nowrap;
+}
+
+.reward-trigger--floating {
+  position: fixed;
+  z-index: calc(var(--z-sticky) - 1);
+  right: max(var(--space-5), calc(var(--space-3) + env(safe-area-inset-right)));
+  bottom: calc(var(--space-5) + env(safe-area-inset-bottom));
+  min-height: 44px;
+  padding-inline: var(--space-4);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-popover);
+}
+
+.reward-trigger--success {
+  width: 100%;
+  margin-top: var(--space-2);
+  min-height: 44px;
+  border-radius: var(--radius-control);
+}
+
+.reward-trigger__short,
+.reward-touch-hint,
+.overlay-locked .reward-trigger--floating,
+body:has(.site-dialog[open]) .reward-trigger--floating {
+  display: none;
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .reward-trigger--floating {
+    transition: transform var(--dur-fast) var(--ease-apple);
+  }
+
+  .reward-trigger--floating:hover {
+    transform: scale(1.05);
+  }
+}
+
+body:has(.site-dialog[open]) {
+  overflow: hidden;
+}
+
+.site-dialog {
+  inset: 0;
+  margin: auto;
+  padding: 0;
+  width: min(392px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px - env(safe-area-inset-bottom) - env(safe-area-inset-top));
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-2xl);
+  background: var(--bg-popover);
+  color: var(--fg-primary);
+  box-shadow: var(--shadow-popover);
+}
+
+.site-dialog::backdrop {
+  background: var(--bg-backdrop);
+  backdrop-filter: var(--blur-backdrop);
+}
+
+.site-dialog__content {
+  position: relative;
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-5);
+  text-align: center;
+}
+
+.site-dialog h2 {
+  margin: 0;
+  padding-inline: var(--space-8);
+  font-size: var(--text-xl);
+}
+
+.site-dialog__close {
+  position: absolute;
+  inset: var(--space-2) var(--space-2) auto auto;
+}
+
+.site-dialog__close button {
+  min-width: 36px;
+  min-height: 36px;
+  font-size: var(--text-xl);
+}
+
+.site-dialog p {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.site-dialog__hint,
+.reward-touch-hint {
+  color: var(--fg-tertiary);
+}
+
+.reward-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: var(--space-1);
+  padding: var(--space-1);
+  border-radius: var(--radius-control);
+  background: var(--bg-layer-2);
+}
+
+.reward-tabs button[aria-selected="true"] {
+  background: var(--bg-segment-active);
+  color: var(--accent);
+  border-color: var(--accent-border);
+}
+
+.reward-panel {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-2);
+}
+
+.reward-code {
+  display: block;
+  width: min(100%, 268px);
+  height: auto;
+  border-radius: var(--radius-lg);
+  background: white;
+}
+
+.reward-code--alipay {
+  padding: clamp(18px, 6vw, 32px);
+}
+
+.reward-code canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.reward-actions {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+#reward-copy-status:empty,
+#fb-detail-footer:empty {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  .reward-trigger__full {
+    display: none;
+  }
+
+  .reward-trigger__short,
+  .reward-touch-hint {
+    display: inline;
+  }
+
+  .reward-trigger--floating {
+    right: max(var(--space-3), env(safe-area-inset-right));
+    bottom: calc(var(--space-3) + env(safe-area-inset-bottom));
+    padding-inline: var(--space-2-5);
+  }
+
+  .topbar__actions .user-nav-btn {
+    max-width: clamp(36px, 19vw, 100px);
+    overflow: hidden;
+  }
+
+  #topbar-user-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+@media (max-width: 360px) {
+  #topbar-user-label {
+    display: none;
+  }
+}
+
 /* ==========================================================================
    Sticky Liquid Glass Topbar
    ========================================================================== */
@@ -833,33 +1037,42 @@
 }
 
 .fb-status--pending {
-  background: var(--bg-layer-2);
-  color: var(--fg-secondary);
-  border-color: var(--border-default);
+  --badge-color: light-dark(#415a76, #abc4e2);
 }
 
-.fb-status--planned {
-  background: var(--accent-soft);
-  color: var(--accent);
-  border-color: var(--accent-border);
+.fb-status--need_info {
+  --badge-color: var(--status-warning);
+}
+
+.fb-status--confirmed {
+  --badge-color: light-dark(#155caa, #79b9ff);
 }
 
 .fb-status--in_progress {
-  background: var(--status-warning-soft);
-  color: var(--status-warning);
-  border-color: var(--status-warning-border);
+  --badge-color: light-dark(#6941a5, #c4a1ff);
+}
+
+.fb-status--ready_for_release {
+  --badge-color: light-dark(#096672, #72dce6);
 }
 
 .fb-status--completed {
-  background: var(--status-success-soft);
-  color: var(--status-success);
-  border-color: var(--status-success-border);
+  --badge-color: var(--status-success);
 }
 
-.fb-status--declined {
-  background: var(--bg-layer-2);
-  color: var(--fg-quaternary);
-  border-color: var(--border-subtle);
+.fb-status--rejected {
+  --badge-color: var(--status-danger);
+}
+
+.fb-status--closed {
+  --badge-color: light-dark(#383a40, #c4c4cc);
+  --badge-background: light-dark(#e8e9ec, #303136);
+}
+
+.fb-badge[class*="fb-status--"] {
+  color: var(--badge-color);
+  background-color: var(--badge-background, color-mix(in srgb, var(--badge-color) 11%, transparent));
+  border-color: color-mix(in srgb, var(--badge-color) 24%, transparent);
 }
 
 .feedback-card__title {
@@ -1213,6 +1426,7 @@
 .footer {
   margin-top: var(--space-8);
   padding-block: var(--space-8);
+  padding-bottom: calc(64px + env(safe-area-inset-bottom));
   border-top: 1px solid var(--border-subtle);
 }
 

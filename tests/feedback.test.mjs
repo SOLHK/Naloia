@@ -1,5 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
+import worker from "../src/worker.js";
+import { ATTACHMENT_RETENTION_MS } from "../public/feedback-status.js";
 import {
   inspectUploadFile,
   handleAdminAuth,
@@ -7,147 +11,31 @@ import {
   handleFeedbackApi
 } from "../src/feedback.js";
 
-function createMockD1() {
-  const rows = [];
-  const users = [];
-  const sessions = [];
+function createTestD1() {
+  const sqlDb = new DatabaseSync(":memory:");
+  for (const name of ["0001_feedback", "0002_user_accounts"]) {
+    sqlDb.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
+  }
   return {
-    rows,
-    users,
-    sessions,
+    sqlDb,
     prepare(sql) {
+      const stmt = sqlDb.prepare(sql);
       let args = [];
-      const stmt = {
+      return {
         bind(...params) {
           args = params;
-          return stmt;
+          return this;
         },
         async run() {
-          if (/^INSERT INTO feedback_items/i.test(sql)) {
-            rows.push({
-              id: args[0],
-              type: args[1],
-              plugin_id: args[2],
-              title: args[3],
-              description: args[4],
-              plugin_version: args[5],
-              device_env: args[6],
-              contact: args[7],
-              status: "pending",
-              dev_note: "",
-              review_json: "{}",
-              attachments_json: args[8],
-              user_id: args[9],
-              author_name: args[10],
-              tracking_code: args[11],
-              dev_updated_at: "",
-              user_seen_at: args[12],
-              created_at: args[13],
-              updated_at: args[14]
-            });
-          } else if (/^UPDATE feedback_items SET review_json/i.test(sql)) {
-            const target = rows.find(r => r.id === args[4] && r.review_json === args[5]);
-            if (target) Object.assign(target, {
-              review_json: args[0], dev_note: args[1], dev_updated_at: args[2], updated_at: args[3]
-            });
-            return { meta: { changes: Number(Boolean(target)) } };
-          } else if (/^UPDATE feedback_items SET attachments_json/i.test(sql)) {
-            const target = rows.find(r => r.id === args[2] && r.user_id === args[3] && r.attachments_json === args[4]);
-            if (target) Object.assign(target, { attachments_json: args[0], updated_at: args[1] });
-            return { meta: { changes: Number(Boolean(target)) } };
-          } else if (/^UPDATE feedback_items SET user_id =/i.test(sql)) {
-            const target = rows.find((r) => r.id === args[2] && !r.user_id);
-            if (target) {
-              target.user_id = args[0];
-              target.author_name = args[1];
-            }
-            return { meta: { changes: Number(Boolean(target)) } };
-          } else if (/^UPDATE feedback_items SET user_seen_at = \? WHERE id = \? AND user_id = \?/i.test(sql)) {
-            const target = rows.find((r) => r.id === args[1] && r.user_id === args[2]);
-            if (target) {
-              target.user_seen_at = args[0];
-            }
-          } else if (/^UPDATE feedback_items SET user_seen_at = \? WHERE user_id = \?/i.test(sql)) {
-            for (const r of rows) {
-              if (r.user_id === args[1]) r.user_seen_at = args[0];
-            }
-          } else if (/^DELETE FROM feedback_items/i.test(sql)) {
-            const idx = rows.findIndex((r) => r.id === args[0]);
-            if (idx >= 0) rows.splice(idx, 1);
-          } else if (/^INSERT INTO users/i.test(sql)) {
-            users.push({
-              id: args[0],
-              username: args[1],
-              display_name: args[2],
-              password_hash: args[3],
-              password_salt: args[4],
-              created_at: args[5],
-              last_login_at: args[6]
-            });
-          } else if (/^UPDATE users SET last_login_at/i.test(sql)) {
-            const u = users.find((x) => x.id === args[1]);
-            if (u) u.last_login_at = args[0];
-          } else if (/^INSERT INTO user_sessions/i.test(sql)) {
-            sessions.push({
-              token_hash: args[0],
-              user_id: args[1],
-              expires_at: args[2],
-              created_at: args[3]
-            });
-          } else if (/^DELETE FROM user_sessions/i.test(sql)) {
-            const idx = sessions.findIndex((s) => s.token_hash === args[0]);
-            if (idx >= 0) sessions.splice(idx, 1);
-          }
-          return { success: true };
+          return { meta: { changes: stmt.run(...args).changes } };
         },
         async first() {
-          if (/FROM users WHERE username = \?/i.test(sql)) {
-            return users.find((u) => u.username === args[0]) || null;
-          }
-          if (/FROM users WHERE id = \?/i.test(sql)) {
-            return users.find((u) => u.id === args[0]) || null;
-          }
-          if (/FROM user_sessions WHERE token_hash = \?/i.test(sql)) {
-            return sessions.find((s) => s.token_hash === args[0]) || null;
-          }
-          if (/FROM feedback_items WHERE tracking_code = \?/i.test(sql)) {
-            return rows.find((r) => r.tracking_code === args[0]) || null;
-          }
-          if (/WHERE id = \?/i.test(sql)) {
-            return rows.find((r) => r.id === args[0]) || null;
-          }
-          return rows[0] || null;
+          return stmt.get(...args) ?? null;
         },
         async all() {
-          if (/^PRAGMA table_info/i.test(sql)) {
-            return { results: [] };
-          }
-          if (/FROM feedback_items WHERE user_id = \?/i.test(sql) && !/ORDER BY/i.test(sql)) {
-            return { results: rows.filter((r) => r.user_id === args[0]) };
-          }
-          let filtered = [...rows];
-          let argIdx = 0;
-          if (/user_id = \?/i.test(sql)) {
-            const val = args[argIdx++];
-            filtered = filtered.filter((r) => r.user_id === val);
-          }
-          if (/type = \?/i.test(sql)) {
-            const val = args[argIdx++];
-            filtered = filtered.filter((r) => r.type === val);
-          }
-          if (/json_extract\(review_json/i.test(sql)) {
-            const val = args[argIdx++];
-            filtered = filtered.filter((r) => (JSON.parse(r.review_json).status || r.status) === val);
-          }
-          if (/plugin_id = \?/i.test(sql)) {
-            const val = args[argIdx++];
-            filtered = filtered.filter((r) => r.plugin_id === val);
-          }
-          filtered.sort((a, b) => b.created_at.localeCompare(a.created_at));
-          return { results: filtered };
+          return { results: stmt.all(...args) };
         }
       };
-      return stmt;
     }
   };
 }
@@ -192,8 +80,8 @@ function createMockR2() {
         customMetadata: entry.customMetadata
       };
     },
-    async delete(key) {
-      store.delete(key);
+    async delete(keys) {
+      for (const key of Array.isArray(keys) ? keys : [keys]) store.delete(key);
     }
   };
 }
@@ -207,10 +95,146 @@ test("inspectUploadFile validates allowed screenshots, videos, logs, and blocks 
   assert.equal(inspectUploadFile("huge.mp4", "video/mp4", 30 * 1024 * 1024).ok, false);
 });
 
+test("legacy statuses match the eight filters and only completed summaries are public", async () => {
+  const env = { DB: createTestD1(), ADMIN_PASSWORD: "local-admin-test" };
+  const login = await handleAdminAuth(new Request("https://straa.cn/api/admin/login", {
+    method: "POST", body: JSON.stringify({ password: env.ADMIN_PASSWORD })
+  }), env);
+  const admin = login.headers.get("set-cookie").split(";")[0];
+  await handleFeedbackApi(new Request("https://straa.cn/api/feedback", { headers: { cookie: admin } }), env);
+  const insert = env.DB.sqlDb.prepare(`
+    INSERT INTO feedback_items (id, type, plugin_id, title, description, status, review_json, contact, created_at, updated_at)
+    VALUES (?, 'bug', 'dye', '标题', '原始反馈内容', ?, ?, '仅提交者可见', '2026-12-01T12:00:00.000Z', '2026-12-01T12:00:00.000Z')
+  `);
+  const cases = [
+    ["pending", "pending", "待审核"],
+    ["need_info", "pending", "needs_info"],
+    ["confirmed", "planned", ""],
+    ["confirmed", "pending", "reproducing"],
+    ["in_progress", "pending", "testing"],
+    ["ready_for_release", "pending", "awaiting_release"],
+    ["completed", "completed", ""],
+    ["completed", "pending", "已修复 / 已上线"],
+    ["rejected", "declined", ""],
+    ["closed", "pending", "duplicate"],
+    ["closed", "pending", "not_reproduced"],
+    ["pending", "pending", "unknown"]
+  ];
+  for (const [i, [, column, status]] of cases.entries()) {
+    insert.run(`old-${i}`, column, JSON.stringify({ status, history: [{ status: status || column }] }));
+  }
+  insert.run("malformed", "planned", "{");
+
+  const request = async (suffix, cookie) => (await worker.fetch(new Request(`https://straa.cn/api/feedback${suffix}`, {
+    headers: cookie ? { cookie } : {}
+  }), env)).json();
+  for (const [i, [status]] of cases.entries()) {
+    const { items } = await request(`?status=${status}`, admin);
+    const item = items.find(item => item.id === `old-${i}`);
+    assert.equal(item.status, status);
+    assert.equal(item.history[0].status, status);
+  }
+  assert.ok((await request("?status=confirmed", admin)).items.some(item => item.id === "malformed"));
+  const { items: publicItems } = await request("?status=completed");
+  assert.equal(publicItems.length, 2);
+  for (const item of publicItems) {
+    assert.equal(item.status, "completed");
+    assert.equal(item.publicOnly, true);
+    assert.equal(item.description, undefined);
+    assert.equal(item.contact, undefined);
+    assert.equal(item.attachments, undefined);
+    assert.equal(item.history, undefined);
+  }
+  assert.deepEqual((await request("?status=confirmed")).items, []);
+  const registered = await handleUserAuth(new Request("https://straa.cn/api/auth/register", {
+    method: "POST", body: JSON.stringify({ username: "reader", password: "local-user-test" })
+  }), env);
+  const user = registered.headers.get("set-cookie").split(";")[0];
+  assert.deepEqual((await request("", user)).items, publicItems);
+  assert.deepEqual((await request("?scope=mine", user)).items, []);
+  const patch = await handleFeedbackApi(new Request("https://straa.cn/api/feedback/old-6", {
+    method: "PATCH", headers: { cookie: admin }, body: JSON.stringify({ status: "planned" })
+  }), env);
+  assert.equal(patch.status, 400);
+});
+
+test("scheduled and confirmed manual cleanup expire attachments at the ten-day cutoff and preserve ticket data", async () => {
+  const env = { DB: createTestD1(), FEEDBACK_BUCKET: createMockR2(), ADMIN_PASSWORD: "local-admin-test" };
+  const login = await handleAdminAuth(new Request("https://straa.cn/api/admin/login", {
+    method: "POST", body: JSON.stringify({ password: env.ADMIN_PASSWORD })
+  }), env);
+  const admin = login.headers.get("set-cookie").split(";")[0];
+  await handleFeedbackApi(new Request("https://straa.cn/api/feedback", { headers: { cookie: admin } }), env);
+  const now = Date.now() - 3_600_000;
+  const cutoff = now - ATTACHMENT_RETENTION_MS;
+  const key = filename => `uploads/2026-12/${filename}`;
+  const log = key("report.log");
+  const image = key("screenshot.jpg");
+  const video = key("recording.mp4");
+  const shared = key("shared.png");
+  for (const object of [log, image, video, shared]) {
+    await env.FEEDBACK_BUCKET.put(object, new Uint8Array([1]));
+  }
+  const insert = env.DB.sqlDb.prepare(`
+    INSERT INTO feedback_items
+      (id, type, plugin_id, title, description, status, review_json, dev_note, attachments_json, created_at, updated_at)
+    VALUES (?, 'bug', 'dye', '保留标题', '保留文字', 'pending', '{"status":"closed"}', '保留备注', ?, ?, ?)
+  `);
+  const addTicket = (id, created, keys) => insert.run(id, JSON.stringify(keys.map(key => ({ key }))),
+    new Date(created).toISOString(), new Date(created + 5_000).toISOString());
+  addTicket("old", cutoff - 1, [log, image, video, shared]);
+  addTicket("edge", cutoff, [shared]);
+  addTicket("recent", now, []);
+  const row = id => ({ ...env.DB.sqlDb.prepare("SELECT * FROM feedback_items WHERE id = ?").get(id) });
+  const old = row("old");
+  const edge = row("edge");
+
+  const cleanup = (cookie, body) => worker.fetch(new Request("https://straa.cn/api/admin/feedback/cleanup", {
+    method: "POST", headers: cookie ? { cookie } : {}, body: JSON.stringify(body)
+  }), env);
+  assert.equal((await cleanup("", { confirm: true })).status, 401);
+  assert.equal((await cleanup(admin, { confirm: false })).status, 400);
+  assert.equal(env.FEEDBACK_BUCKET.store.size, 4);
+
+  await worker.scheduled({ scheduledTime: now }, env);
+  assert.deepEqual(row("old"), { ...old, attachments_json: '[{"expired":true}]' });
+  assert.deepEqual(row("edge"), edge);
+  assert.deepEqual([...env.FEEDBACK_BUCKET.store.keys()], [shared]);
+  const result = await worker.fetch(new Request("https://straa.cn/api/feedback", {
+    headers: { cookie: admin }
+  }), env);
+  const item = (await result.json()).items.find(item => item.id === "old");
+  assert.equal(item.attachmentsExpired, true);
+  assert.deepEqual(item.attachments, []);
+  assert.equal(item.status, "closed");
+  assert.equal(item.devNote, "保留备注");
+
+  const deletion = env.FEEDBACK_BUCKET.delete;
+  env.FEEDBACK_BUCKET.delete = async () => { throw new Error("R2 unavailable"); };
+  await assert.rejects(worker.scheduled({ scheduledTime: now + 1 }, env), /R2 unavailable/);
+  assert.deepEqual(row("edge"), edge);
+  const late = key("late.log");
+  env.FEEDBACK_BUCKET.delete = async keys => {
+    await deletion(keys);
+    await env.FEEDBACK_BUCKET.put(late, new Uint8Array([1]));
+    env.DB.sqlDb.prepare(
+      "UPDATE feedback_items SET attachments_json = json_insert(attachments_json, '$[#]', json(?)) WHERE id = 'edge'"
+    ).run(JSON.stringify({ key: late }));
+  };
+  assert.deepEqual(await (await cleanup(admin, { confirm: true })).json(), { ok: true, cleaned: 1 });
+  assert.deepEqual(JSON.parse(row("edge").attachments_json), [{ key: late }, { expired: true }]);
+  assert.deepEqual([...env.FEEDBACK_BUCKET.store.keys()], [late]);
+  env.FEEDBACK_BUCKET.delete = deletion;
+  assert.deepEqual(await (await cleanup(admin, { confirm: true })).json(), { ok: true, cleaned: 1 });
+  assert.deepEqual(await (await cleanup(admin, { confirm: true })).json(), { ok: true, cleaned: 0 });
+  assert.equal(env.FEEDBACK_BUCKET.store.size, 0);
+  assert.equal(env.DB.sqlDb.prepare("SELECT COUNT(*) AS total FROM feedback_items").get().total, 3);
+});
+
 test("developer login issues signed HttpOnly cookie and gates PATCH/DELETE review actions", async () => {
   const env = {
     ADMIN_PASSWORD: "super-secret-dev-pass",
-    DB: createMockD1(),
+    DB: createTestD1(),
     FEEDBACK_BUCKET: createMockR2()
   };
 
@@ -299,13 +323,13 @@ test("developer login issues signed HttpOnly cookie and gates PATCH/DELETE revie
     new Request(`https://straa.cn/api/feedback/${item.id}`, {
       method: "PATCH",
       headers: { "content-type": "application/json", cookie: cookiePair },
-      body: JSON.stringify({ status: "planned", devNote: "已复现，安排下个 test 版修复" })
+      body: JSON.stringify({ status: "confirmed", devNote: "已复现，安排下个 test 版修复" })
     }),
     env
   );
   assert.equal(authPatch.status, 200);
   const patched = await authPatch.json();
-  assert.equal(patched.item.status, "planned");
+  assert.equal(patched.item.status, "confirmed");
   assert.equal(patched.item.devNote, "已复现，安排下个 test 版修复");
 
   // Authenticated developer CAN delete and clean up R2 attachment
@@ -323,7 +347,7 @@ test("developer login issues signed HttpOnly cookie and gates PATCH/DELETE revie
 test("user registration, optional anonymous submission claim, and developer update unread tracking", async () => {
   const env = {
     ADMIN_PASSWORD: "dev-password-123",
-    DB: createMockD1(),
+    DB: createTestD1(),
     FEEDBACK_BUCKET: createMockR2()
   };
 

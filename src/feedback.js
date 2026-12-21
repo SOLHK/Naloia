@@ -1,7 +1,19 @@
 import { PLUGINS } from "./plugins.js";
+import {
+  ATTACHMENT_RETENTION_MS,
+  FEEDBACK_STATUS_LABELS, LEGACY_FEEDBACK_STATUSES
+} from "../public/feedback-status.js";
 
 const VALID_TYPES = new Set(["bug", "feature"]);
-const VALID_STATUSES = new Set(["pending", "planned", "in_progress", "completed", "declined", "needs_info", "reproducing", "confirmed", "testing", "awaiting_release", "duplicate", "not_reproduced", "rejected"]);
+const VALID_STATUSES = new Set(Object.keys(FEEDBACK_STATUS_LABELS));
+const STATUS_ALIASES = new Map([
+  ...Object.entries(LEGACY_FEEDBACK_STATUSES),
+  ...Object.entries(FEEDBACK_STATUS_LABELS).flatMap(([value, label]) => [[value, value], [label, value]])
+]);
+const STORED_STATUS = "COALESCE(NULLIF(TRIM(CASE WHEN json_valid(review_json) THEN json_extract(review_json, '$.status') END), ''), TRIM(status))";
+const NORMALIZED_STATUS = `CASE ${STORED_STATUS}
+  ${Array.from(STATUS_ALIASES, ([alias, status]) => `WHEN '${alias.replaceAll("'", "''")}' THEN '${status}'`).join(" ")}
+  ELSE 'pending' END`;
 const PRIORITIES = new Set(["normal", "low", "high", "urgent"]);
 const VALID_PLUGIN_IDS = new Set([...PLUGINS.map((p) => p.id), "general"]);
 
@@ -36,6 +48,7 @@ const ALLOWED_FILE_EXTS = new Set([
 
 const FORBIDDEN_EXTS = new Set(["html", "htm", "svg", "js", "mjs", "cjs", "exe", "sh", "bat"]);
 const SAFE_MEDIA_KEY_RE = /^uploads\/\d{4}-\d{2}\/[A-Za-z0-9._-]+$/;
+const EXPIRED_ATTACHMENTS_JSON = JSON.stringify([{ expired: true }]);
 
 const TABLE_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS feedback_items (
@@ -439,21 +452,28 @@ export function inspectUploadFile(filename, mimeType, size) {
   };
 }
 
-function serializeFeedbackRow(row, currentUserId = "", includeTrackingCode = false) {
-  let attachments = [];
+function parseStoredJson(raw, fallback) {
   try {
-    const parsed = JSON.parse(row.attachments_json || "[]");
-    if (Array.isArray(parsed)) attachments = parsed;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && Array.isArray(parsed) === Array.isArray(fallback) ? parsed : fallback;
   } catch {
-    attachments = [];
+    return fallback;
   }
+}
+
+function feedbackStatus(value, fallback = "") {
+  return STATUS_ALIASES.get(String(value ?? "").trim() || String(fallback).trim()) || "pending";
+}
+
+function serializeFeedbackRow(row, currentUserId = "", includeTrackingCode = false) {
+  const attachments = parseStoredJson(row.attachments_json, []);
   const isMine = Boolean(currentUserId && row.user_id && row.user_id === currentUserId);
   const hasUpdate = Boolean(
     isMine &&
       row.dev_updated_at &&
       (!row.user_seen_at || row.dev_updated_at > row.user_seen_at)
   );
-  const review = JSON.parse(row.review_json || "{}");
+  const review = parseStoredJson(row.review_json, {});
   const item = {
     id: row.id,
     type: row.type,
@@ -463,19 +483,21 @@ function serializeFeedbackRow(row, currentUserId = "", includeTrackingCode = fal
     pluginVersion: row.plugin_version || "",
     deviceEnv: row.device_env || "",
     contact: row.contact || "",
-    status: review.status || row.status,
+    status: feedbackStatus(review.status, row.status),
     priority: review.priority || "normal",
     deadline: review.deadline || "",
     rejectionReason: review.rejectionReason || "",
-    history: review.history || (row.dev_updated_at ? [{
-      at: row.dev_updated_at, status: row.status, priority: "normal", deadline: "", note: row.dev_note
+    history: Array.isArray(review.history) ? review.history.filter(event => event && typeof event === "object")
+      .map(event => ({ ...event, status: feedbackStatus(event.status) })) : (row.dev_updated_at ? [{
+      at: row.dev_updated_at, status: feedbackStatus(row.status), priority: "normal", deadline: "", note: row.dev_note
     }] : []),
     devNote: row.dev_note || "",
     authorName: row.author_name || (row.user_id ? "注册用户" : "匿名用户"),
     isMine,
     hasUpdate,
     devUpdatedAt: row.dev_updated_at || "",
-    attachments: attachments.map((a) => ({
+    attachmentsExpired: attachments.some(a => a?.expired === true),
+    attachments: attachments.filter(a => a?.key && !a.expired).map((a) => ({
       ...a,
       url: `/api/feedback/media/${a.key}?item=${encodeURIComponent(row.id)}`
     })),
@@ -500,6 +522,20 @@ function randomId(prefix) {
 export async function handleAdminAuth(request, env) {
   const url = new URL(request.url);
   const configured = Boolean(env && env.ADMIN_PASSWORD);
+
+  if (url.pathname === "/api/admin/feedback/cleanup") {
+    if (request.method !== "POST") return jsonResponse({ error: "Method not allowed" }, 405);
+    if (!(await isAdminRequest(request, env))) return jsonResponse({ error: "仅开发者可清理附件" }, 401);
+    if (!env.DB || !env.FEEDBACK_BUCKET) return jsonResponse({ error: "数据库或附件存储未配置" }, 503);
+    const body = await request.json().catch(() => null);
+    if (body?.confirm !== true) return jsonResponse({ error: "请先确认清理操作" }, 400);
+    try {
+      return jsonResponse({ ok: true, ...await cleanupExpiredAttachments(env) });
+    } catch (error) {
+      console.error("Feedback attachment cleanup failed", error);
+      return jsonResponse({ error: "本次清理未全部完成，请稍后重试" }, 503);
+    }
+  }
 
   if (url.pathname === "/api/admin/me") {
     if (request.method !== "GET") return jsonResponse({ error: "Method not allowed" }, 405);
@@ -815,7 +851,7 @@ export async function handleFeedbackMedia(request, env) {
   const row = await env.DB.prepare("SELECT * FROM feedback_items WHERE id = ?").bind(itemId).first();
   const user = await getSessionUser(request, env);
   if (!row || !(await isAdminRequest(request, env) || (user && row.user_id === user.id)) ||
-      !JSON.parse(row.attachments_json || "[]").some(attachment => attachment.key === key)) {
+      !parseStoredJson(row.attachments_json, []).some(attachment => attachment?.key === key && !attachment.expired)) {
     return jsonResponse({ error: "Attachment not found" }, 404);
   }
 
@@ -866,6 +902,69 @@ export async function handleFeedbackMedia(request, env) {
     status: 200,
     headers
   });
+}
+
+export async function cleanupExpiredAttachments(env, now = Date.now()) {
+  const { DB: db, FEEDBACK_BUCKET: bucket } = env;
+  await ensureSchema(db);
+  const cutoff = new Date(now - ATTACHMENT_RETENTION_MS).toISOString();
+  const batchSize = 100;
+  let cursor = ["", ""];
+  let cleaned = 0;
+
+  while (true) {
+    const { results: rows } = await db.prepare(`
+      SELECT id, created_at, attachments_json FROM feedback_items
+      WHERE created_at < ? AND (created_at, id) > (?, ?)
+        AND attachments_json NOT IN ('[]', ?)
+      ORDER BY created_at, id LIMIT ?
+    `).bind(cutoff, ...cursor, EXPIRED_ATTACHMENTS_JSON, batchSize).all();
+    if (!rows.length) break;
+    cursor = [rows.at(-1).created_at, rows.at(-1).id];
+    const targets = rows.map(row => ({
+      row,
+      keys: parseStoredJson(row.attachments_json, [])
+        .filter(att => typeof att?.key === "string" && !att.expired && SAFE_MEDIA_KEY_RE.test(att.key) && !att.key.includes(".."))
+        .map(att => att.key)
+    })).filter(target => target.keys.length);
+    if (!targets.length) continue;
+    const keys = [...new Set(targets.flatMap(target => target.keys))];
+
+    // Legacy upload tokens may have registered the same object on more than one ticket.
+    const { results: retained } = await db.prepare(`
+      SELECT DISTINCT CASE WHEN att.type = 'object' THEN json_extract(att.value, '$.key') END AS object_key
+      FROM feedback_items AS feedback,
+        json_each(CASE WHEN json_valid(feedback.attachments_json) THEN feedback.attachments_json ELSE '[]' END) AS att
+      WHERE feedback.created_at >= ? AND object_key IN (SELECT value FROM json_each(?))
+    `).bind(cutoff, JSON.stringify(keys)).all();
+    const retainedKeys = new Set(retained.map(row => row.object_key));
+    const expiredKeys = keys.filter(key => !retainedKeys.has(key));
+    if (expiredKeys.length) await bucket.delete(expiredKeys);
+
+    // Remove only the keys processed by this batch, preserving concurrent supplements.
+    const result = await db.prepare(`
+      UPDATE feedback_items AS feedback SET attachments_json = (
+        SELECT json_insert(COALESCE(json_group_array(json(att.value)), '[]'), '$[#]', json('{"expired":true}'))
+        FROM json_each(feedback.attachments_json) AS att
+        WHERE att.type = 'object'
+          AND COALESCE(json_extract(att.value, '$.expired'), 0) = 0
+          AND COALESCE(json_extract(att.value, '$.key') NOT IN (
+            SELECT value FROM json_each(target.value, '$[1]')
+          ), 1)
+      )
+      FROM json_each(?) AS target
+      WHERE feedback.id = json_extract(target.value, '$[0]')
+        AND EXISTS (
+          SELECT 1 FROM json_each(feedback.attachments_json) AS att
+          WHERE CASE WHEN att.type = 'object' THEN json_extract(att.value, '$.key') END IN (
+            SELECT value FROM json_each(target.value, '$[1]')
+          )
+        )
+    `).bind(JSON.stringify(targets.map(({ row, keys }) => [row.id, keys]))).run();
+    cleaned += result.meta.changes;
+    if (rows.length < batchSize) break;
+  }
+  return { cleaned };
 }
 
 export async function handleFeedbackApi(request, env) {
@@ -1003,30 +1102,24 @@ export async function handleFeedbackApi(request, env) {
     const pluginFilter = url.searchParams.get("plugin") || "all";
     const myStats = sessionUser ? await getUserFeedbackStats(env.DB, sessionUser.id) : { total: 0, unread: 0 };
 
-    if (!isAdmin && !sessionUser) {
-      return jsonResponse({
-        configured: true,
-        storage: { db: true, r2: bucketConfigured, admin: adminConfigured },
-        isAdmin,
-        user: null,
-        myStats,
-        items: []
-      });
-    }
-
     const conditions = [];
     const binds = [];
 
-    if (!isAdmin) {
+    if (!isAdmin && sessionUser && url.searchParams.get("scope") === "mine") {
       conditions.push("user_id = ?");
       binds.push(sessionUser.id);
+    } else if (!isAdmin && sessionUser) {
+      conditions.push(`(user_id = ? OR (${NORMALIZED_STATUS}) = 'completed')`);
+      binds.push(sessionUser.id);
+    } else if (!isAdmin) {
+      conditions.push(`(${NORMALIZED_STATUS}) = 'completed'`);
     }
     if (VALID_TYPES.has(typeFilter)) {
       conditions.push("type = ?");
       binds.push(typeFilter);
     }
     if (VALID_STATUSES.has(statusFilter)) {
-      conditions.push("COALESCE(json_extract(review_json, '$.status'), status) = ?");
+      conditions.push(`(${NORMALIZED_STATUS}) = ?`);
       binds.push(statusFilter);
     }
     if (VALID_PLUGIN_IDS.has(pluginFilter)) {
@@ -1047,7 +1140,15 @@ export async function handleFeedbackApi(request, env) {
       isAdmin,
       user: sessionUser,
       myStats,
-      items: rows.map((row) => serializeFeedbackRow(row, currentUserId, isAdmin))
+      items: rows.map((row) => {
+        if (isAdmin || (sessionUser && row.user_id === sessionUser.id)) {
+          return serializeFeedbackRow(row, currentUserId, isAdmin);
+        }
+        return {
+          id: row.id, title: row.title, type: row.type, pluginId: row.plugin_id,
+          status: "completed", createdAt: row.created_at, devUpdatedAt: row.dev_updated_at, publicOnly: true
+        };
+      })
     });
   }
 
@@ -1168,9 +1269,9 @@ export async function handleFeedbackApi(request, env) {
     const body = await request.json().catch(() => null);
     const attachments = await readUploadedAttachments(env.FEEDBACK_BUCKET, Array.isArray(body?.attachments) ? body.attachments : []);
     if (!attachments?.length) return jsonResponse({ error: "请选择有效的附件" }, 400);
-    const existing = JSON.parse(row.attachments_json || "[]");
+    const existing = parseStoredJson(row.attachments_json, []);
     const added = attachments.filter(att => !existing.some(saved => saved.key === att.key));
-    if (existing.length + added.length > MAX_ATTACHMENTS) {
+    if (existing.filter(att => !att.expired).length + added.length > MAX_ATTACHMENTS) {
       return jsonResponse({ error: `每条反馈最多附带 ${MAX_ATTACHMENTS} 个文件` }, 400);
     }
     if (!added.length) return jsonResponse({ item: serializeFeedbackRow(row, user.id) });

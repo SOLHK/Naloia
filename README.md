@@ -25,8 +25,11 @@ Naloia iOS 插件官方发布站，托管于 Cloudflare Workers（Static Assets 
 
 - **反馈与功能需求看板**（[src/feedback.js](src/feedback.js)、[migrations/0001_feedback.sql](migrations/0001_feedback.sql)）：
   - 普通用户免登录即可提交 **Bug 反馈**（支持拖拽上传截图、MP4/MOV 录屏视频、`.log`/`.ips`/`.crash`/`.zip` 日志，单个 ≤ 25 MB，最多 6 个）或 **功能需求**。
-  - 开发者使用 `ADMIN_PASSWORD` 口令登录（HMAC-SHA256 签名 `HttpOnly` Cookie），可在看板与详情抽屉中直接审核状态（待审核 / 已采纳·计划开发 / 开发中 / 已修复 / 不予开发）、填写公开开发者回复或删除记录（自动清理 R2 附件）。
+  - 开发者可在详情中将反馈设为待确认、待补充、已确认、开发中、待发布、已完成、驳回或已关闭。历史状态与处理记录在读取和筛选时自动归并。
+  - 已完成的反馈向所有访客展示标题、分类、插件和进度。原始正文、附件、联系方式和处理记录仍按工单权限访问。
   - 附件接口 `GET /api/feedback/media/*` 原生支持 HTTP Range（`206 Partial Content`），iOS Safari / 桌面浏览器可直接流畅播放上传的视频录屏。
+  - Cloudflare Cron 每天 19:00 UTC 清理提交超过 10 天的工单附件。工单文字和处理记录会保留，开发者也可在工作台二次确认后手动清理。
+  - 网站提供微信和支付宝自愿赞赏。支付宝二维码通过随站部署的 `qr-creator` 1.0.0 从收款链接生成，插件免费使用。
 
 ## Cloudflare 绑定配置（启用反馈与附件上传）
 
@@ -37,6 +40,8 @@ Naloia iOS 插件官方发布站，托管于 Cloudflare Workers（Static Assets 
 3. **变量和机密 → 添加 → 机密（Secret）**：名称填 `ADMIN_PASSWORD`，值填你自己的开发者审核口令。
 
 ## 本地测试与部署
+
+使用 Node.js 24 运行测试。测试使用内存 SQLite 和模拟 R2。
 
 ```bash
 npm test

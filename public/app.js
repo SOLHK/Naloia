@@ -1,3 +1,8 @@
+import {
+  ATTACHMENT_RETENTION_DAYS, ATTACHMENT_RETENTION_MS, ATTACHMENTS_EXPIRED_MESSAGE, FEEDBACK_STATUS_LABELS
+} from "./feedback-status.js";
+import { initRewardDialogs, showFeedbackSuccess } from "./reward.js";
+
 const state = {
   plugins: [],
   channel: "test", // "test" (default: GitHub test branch latest) | "stable"
@@ -19,6 +24,7 @@ const state = {
   feedbackTypeFilter: "all",
   feedbackPluginFilter: "all",
   feedbackStatusFilter: "all",
+  feedbackScope: "all",
   submitOpen: false,
   feedbackBoardOpen: false,
   submitType: "bug",
@@ -65,21 +71,8 @@ const PLUGIN_LABELS = {
   general: "官网 / 其他"
 };
 
-const STATUS_META = {
-  pending: { label: "待审核", cls: "fb-status--pending" },
-  planned: { label: "已采纳 · 计划开发", cls: "fb-status--planned" },
-  in_progress: { label: "开发中", cls: "fb-status--in_progress" },
-  completed: { label: "已修复 / 已上线", cls: "fb-status--completed" },
-  needs_info: { label: "待补充资料", cls: "fb-status--planned" },
-  reproducing: { label: "排查复现中", cls: "fb-status--in_progress" },
-  confirmed: { label: "已确认", cls: "fb-status--planned" },
-  testing: { label: "验证中", cls: "fb-status--in_progress" },
-  awaiting_release: { label: "待发布", cls: "fb-status--planned" },
-  duplicate: { label: "重复反馈", cls: "fb-status--declined" },
-  not_reproduced: { label: "暂未复现", cls: "fb-status--pending" },
-  rejected: { label: "驳回", cls: "fb-status--declined" },
-  declined: { label: "不予开发", cls: "fb-status--declined" }
-};
+const STATUS_META = Object.fromEntries(Object.entries(FEEDBACK_STATUS_LABELS)
+  .map(([value, label]) => [value, { label, cls: `fb-status--${value}` }]));
 
 const PRIORITY_LABELS = { normal: "普通", low: "低", high: "高", urgent: "紧急" };
 const STATUS_FILTER = document.getElementById("feedback-status-filter");
@@ -1030,6 +1023,7 @@ function initCommandPalette() {
       return;
     }
     if (e.key === "Escape") {
+      if (document.querySelector(".site-dialog[open]")) return;
       if (state.cmdOpen) {
         e.preventDefault();
         closeCommandPalette();
@@ -1122,7 +1116,8 @@ async function syncReleases(forceRefresh = false) {
 /* ==========================================================================
    Feedback Board, Uploads & Developer Review
    ========================================================================== */
-function openFeedbackBoard() {
+function openFeedbackBoard(scope = "all") {
+  state.feedbackScope = scope;
   if (!state.feedbackBoardOpen) {
     state.previousFocusEl = document.activeElement;
     document.querySelector(".board-modal__body").scrollTop = 0;
@@ -1157,7 +1152,7 @@ function closeFeedbackBoard() {
 }
 
 function updateFeedbackEntryBadges() {
-  const count = state.isAdmin ? 0 : state.feedbackItems.length;
+  const count = state.isAdmin ? 0 : state.myStats.total;
   const navBadge = document.getElementById("nav-feedback-badge");
   if (navBadge) {
     navBadge.textContent = String(count);
@@ -1219,8 +1214,12 @@ function updateAdminButtonUI() {
   document.getElementById("feedback-board-root").dataset.admin = String(isAdmin);
   const btn = document.getElementById("admin-auth-btn");
   btn.textContent = isAdmin ? "退出开发者" : "开发者登录";
-  document.getElementById("feedback-heading").textContent = isAdmin ? "反馈工作台" : "我的反馈";
-  document.getElementById("hero-board-btn-label").textContent = isAdmin ? "打开反馈工作台" : "我的反馈";
+  document.getElementById("feedback-heading").textContent = isAdmin ? "反馈工作台" : "反馈与需求";
+  document.getElementById("hero-board-btn-label").textContent = isAdmin ? "打开反馈工作台" : "查看反馈看板";
+  const scope = document.getElementById("feedback-scope-filter");
+  scope.hidden = isAdmin || !state.user;
+  scope.value = state.feedbackScope;
+  document.getElementById("feedback-cleanup-btn").hidden = !isAdmin;
   document.getElementById("nav-feedback-label").textContent = isAdmin ? "反馈工作台" : "反馈与需求";
   document.getElementById("hero-feedback-desc").textContent = isAdmin
     ? "查看 Bug 和功能需求，更新处理状态与公开回复"
@@ -1250,10 +1249,12 @@ function renderFeedbackGrid() {
     return;
   }
 
-  if (!state.isAdmin && !state.user) {
+  const items = state.isAdmin ? state.feedbackItems
+    : state.feedbackItems.filter(item => item.publicOnly || (state.user && item.isMine));
+  if (!state.isAdmin && !state.user && items.length === 0) {
     grid.replaceChildren(
       el("div", { className: "feedback-empty" }, [
-        el("strong", { textContent: "登录账号以查看你的反馈与需求后续进度" }),
+        el("strong", { textContent: "当前筛选下没有公开的已完成反馈" }),
         el("span", {
           textContent: "未登录也可以直接提交 Bug；登录后查看自己的反馈。匿名提交可以用回执码绑定，绑定后即可补传日志并接收站内更新。"
         }),
@@ -1276,7 +1277,6 @@ function renderFeedbackGrid() {
     return;
   }
 
-  const items = state.isAdmin ? state.feedbackItems : state.feedbackItems.filter(item => item.isMine);
   if (items.length === 0 && state.isAdmin) {
     grid.replaceChildren(el("div", { className: "feedback-empty", textContent: "当前筛选下没有反馈。" }));
     return;
@@ -1382,7 +1382,7 @@ function renderFeedbackGrid() {
       const panel = el("div", { className: "frame__panel" }, [
         head,
         el("h3", { className: "feedback-card__title", textContent: item.title }),
-        el("p", { className: "feedback-card__desc", textContent: item.description }),
+        item.publicOnly ? null : el("p", { className: "feedback-card__desc", textContent: item.description }),
         el("div", { className: "feedback-card__meta", textContent: [
           `#${item.id.slice(-8)}`,
           item.devUpdatedAt ? `处理于 ${feedbackTime(item.devUpdatedAt)}` : "",
@@ -1397,8 +1397,9 @@ function renderFeedbackGrid() {
       const footer = el("div", { className: "frame__footer" }, [
         el("span", {
           textContent: [
-            item.authorName || "匿名用户",
-            item.attachments && item.attachments.length > 0 ? `${item.attachments.length} 个附件` : ""
+            item.publicOnly ? "公开进展" : item.authorName || "匿名用户",
+            item.attachmentsExpired ? ATTACHMENTS_EXPIRED_MESSAGE
+              : item.attachments?.length ? `${item.attachments.length} 个附件` : ""
           ]
             .filter(Boolean)
             .join(" · ")
@@ -1436,6 +1437,7 @@ async function fetchFeedbackList() {
   const requestId = ++feedbackRequestId;
   try {
     const params = new URLSearchParams();
+    if (state.feedbackScope === "mine" && state.user && !state.isAdmin) params.set("scope", "mine");
     if (state.feedbackTypeFilter !== "all") params.set("type", state.feedbackTypeFilter);
     if (state.feedbackPluginFilter !== "all") params.set("plugin", state.feedbackPluginFilter);
     if (state.feedbackStatusFilter !== "all") params.set("status", state.feedbackStatusFilter);
@@ -1667,6 +1669,13 @@ function renderFeedbackDetail() {
     el("span", { className: "fb-badge fb-badge--plugin", textContent: pluginLabel }),
     el("span", { className: `fb-badge ${statusMeta.cls}`, textContent: statusMeta.label })
   ]);
+  if (item.publicOnly) {
+    bodyEl.replaceChildren(badgeRow, ...(item.devUpdatedAt ? [
+      el("p", { className: "feedback-card__meta", textContent: `处理于 ${feedbackTime(item.devUpdatedAt)}` })
+    ] : []));
+    footerEl.replaceChildren();
+    return;
+  }
 
   const envLine = [
     item.authorName ? `提交者：${item.authorName}` : "",
@@ -1717,6 +1726,9 @@ function renderFeedbackDetail() {
   );
 
   // Attachments (Images, Videos, Downloadable Files)
+  if (item.attachmentsExpired) {
+    sections.push(el("p", { className: "feedback-card__meta", textContent: ATTACHMENTS_EXPIRED_MESSAGE }));
+  }
   if (Array.isArray(item.attachments) && item.attachments.length > 0) {
     const galleryItems = [];
     const fileRows = [];
@@ -1813,7 +1825,11 @@ function renderFeedbackDetail() {
     const choose = el("label", { className: "field" }, [
       el("span", { className: "field__label", textContent: "在这条反馈补传日志或附件" }),
       remaining > 0 ? input : null,
-      message
+      message,
+      Date.now() - Date.parse(item.createdAt) > ATTACHMENT_RETENTION_MS ? el("span", {
+        className: "feedback-card__meta",
+        textContent: "这条工单已超过保留期限，新补传的附件也会在下一次清理时移除。"
+      }) : null
     ]);
     input.addEventListener("change", async () => {
       const files = [...input.files];
@@ -1850,14 +1866,14 @@ function renderFeedbackDetail() {
       }
     });
     sections.push(el("div", { className: "admin-review-box" }, [choose]));
-  } else if (!state.isAdmin && item.trackingCode) {
+  } else if (!state.isAdmin && !item.isMine && item.trackingCode) {
     sections.push(el("p", { className: "feedback-card__meta",
       textContent: "登录后用此回执码绑定反馈，即可查看附件、补传日志和接收站内更新。" }));
   }
 
   let reviewActions;
   if (state.isAdmin) {
-    const statusSelect = el("select", { className: "select-control" },
+    const statusSelect = el("select", { className: "select-control", "aria-labelledby": "fb-review-status-label" },
       Object.entries(STATUS_META).map(([value, meta]) =>
         el("option", { value, textContent: meta.label })
       )
@@ -1882,9 +1898,12 @@ function renderFeedbackDetail() {
     const reasonField = el("label", { className: "field" }, [
       el("span", { className: "field__label", textContent: "公开驳回原因（选填）" }), reasonInput
     ]);
+    const completionHint = el("span", { className: "feedback-card__meta",
+      textContent: "设为已完成后，所有访客都可看到这条反馈的标题和状态。" });
     const syncReviewFields = () => {
       deadlineField.hidden = prioritySelect.value !== "urgent";
       reasonField.hidden = statusSelect.value !== "rejected";
+      completionHint.hidden = statusSelect.value !== "completed";
     };
     prioritySelect.addEventListener("change", syncReviewFields);
     statusSelect.addEventListener("change", syncReviewFields);
@@ -1892,7 +1911,7 @@ function renderFeedbackDetail() {
 
     const noteInput = el("textarea", {
       className: "textarea-control",
-      placeholder: "填写审核结论、计划修复版本或不予开发的原因（公开可见）…",
+      placeholder: "填写审核结论或计划修复版本（提交者可见）…",
       style: "min-height: 84px"
     });
     noteInput.value = item.devNote || "";
@@ -1958,8 +1977,9 @@ function renderFeedbackDetail() {
     sections.push(
       el("div", { className: "admin-review-box" }, [
         el("label", { className: "field" }, [
-          el("span", { className: "field__label", textContent: "处理状态" }),
-          statusSelect
+          el("span", { id: "fb-review-status-label", className: "field__label", textContent: "处理状态" }),
+          statusSelect,
+          completionHint
         ]),
         reasonField,
         el("label", { className: "field" }, [
@@ -2102,6 +2122,8 @@ async function logoutUser() {
     await fetch("/api/auth/logout", { method: "POST" });
   } catch {}
   state.user = null;
+  state.feedbackScope = "all";
+  closeFeedbackDetail();
   state.myStats = { total: 0, unread: 0 };
   updateUserAccountUI();
   await fetchFeedbackList();
@@ -2190,13 +2212,13 @@ function initFeedbackModule() {
   if (heroBoardBtn) heroBoardBtn.addEventListener("click", () => openFeedbackBoard());
   if (heroMyBtn) {
     heroMyBtn.addEventListener("click", () => {
-      if (state.user) openFeedbackBoard();
+      if (state.user) openFeedbackBoard("mine");
       else openUserAuth("login");
     });
   }
   if (topbarUserBtn) {
     topbarUserBtn.addEventListener("click", () => {
-      if (state.user) openFeedbackBoard();
+      if (state.user) openFeedbackBoard("mine");
       else openUserAuth("login");
     });
   }
@@ -2208,6 +2230,7 @@ function initFeedbackModule() {
   }
   if (viewMineBtn) {
     viewMineBtn.addEventListener("click", () => {
+      state.feedbackScope = "mine";
       fetchFeedbackList();
     });
   }
@@ -2224,6 +2247,26 @@ function initFeedbackModule() {
       else openAdminLogin();
     });
   }
+  const cleanupBtn = document.getElementById("feedback-cleanup-btn");
+  cleanupBtn.addEventListener("click", async () => {
+    if (!window.confirm(`确定永久清理提交超过 ${ATTACHMENT_RETENTION_DAYS} 天的工单附件？工单文字和处理记录会保留。`)) return;
+    cleanupBtn.disabled = true;
+    try {
+      const res = await fetch("/api/admin/feedback/cleanup", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ confirm: true })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "清理失败，请重试");
+      await fetchFeedbackList();
+      showToast(data.cleaned ? `已清理 ${data.cleaned} 条工单的过期附件` : "没有待清理的过期附件");
+    } catch (error) {
+      showToast(error.message || "清理失败，请重试");
+    } finally {
+      cleanupBtn.disabled = false;
+    }
+  });
 
   // Tracking code lookup & claim
   const trackForm = document.getElementById("feedback-track-form");
@@ -2297,6 +2340,10 @@ function initFeedbackModule() {
 
   const pluginFilter = document.getElementById("feedback-plugin-filter");
   const statusFilter = document.getElementById("feedback-status-filter");
+  document.getElementById("feedback-scope-filter").addEventListener("change", (e) => {
+    state.feedbackScope = e.target.value;
+    fetchFeedbackList();
+  });
   if (pluginFilter) {
     pluginFilter.addEventListener("change", (e) => {
       state.feedbackPluginFilter = e.target.value;
@@ -2411,13 +2458,7 @@ function initFeedbackModule() {
         closeFeedbackSubmit();
         const code = data.item && data.item.trackingCode ? data.item.trackingCode : "";
         if (code) saveTrackingCode(code);
-        if (state.user) {
-          showToast("已提交并绑定到你的账号，开发者更新状态后可第一时间查看");
-        } else if (code) {
-          showToast(`已提交（回执码 ${code}），登录账号可追踪后续开发进展`);
-        } else {
-          showToast(state.submitType === "bug" ? "Bug 反馈已提交，感谢反馈！" : "功能需求已提交，等待开发者审核");
-        }
+        showFeedbackSuccess(code, Boolean(data.item?.isMine));
         await fetchFeedbackList();
       } catch (err) {
         showToast(err.message || "提交失败，请重试");
@@ -2572,6 +2613,7 @@ initSegmentedControl();
 initDetailSheet();
 initCommandPalette();
 initFeedbackModule();
+initRewardDialogs();
 
 const refreshBtn = document.getElementById("refresh-btn");
 if (refreshBtn) {
