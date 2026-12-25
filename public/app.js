@@ -2,8 +2,8 @@ import {
   ATTACHMENT_RETENTION_DAYS, ATTACHMENT_RETENTION_MS, ATTACHMENTS_EXPIRED_MESSAGE, FEEDBACK_STATUS_LABELS
 } from "./feedback-status.js";
 import { initRewardDialogs, showFeedbackSuccess } from "./reward.js";
-import { normalizeVideoInput, mediaExtension, readBytes } from "./video-helpers.js?v=20261225native";
-import { resolveBrowserHls, downloadBrowserHls, MAX_BROWSER_BYTES } from "./video-native.js?v=20261225native";
+import { normalizeVideoInput, mediaExtension, readBytes } from "./video-helpers.js?v=20261225router";
+import { resolveBrowserHls, downloadBrowserHls, MAX_BROWSER_BYTES } from "./video-native.js?v=20261225router";
 
 const state = {
   plugins: [],
@@ -2189,13 +2189,16 @@ function updateVideoToolUI(isAdmin) {
 }
 
 async function ensureVideoAdmin(signal) {
-  const response = await fetch("/api/admin/me", {cache:"no-store", signal});
-  const data = await response.json();
-  if (!response.ok || !data.isAdmin) {
+  const response = await fetch("/api/admin/video/version", {cache:"no-store", signal});
+  const data = await response.json().catch(() => ({}));
+  if (response.status === 401) {
     state.isAdmin = false;
     updateAdminButtonUI(); updateUserAccountUI();
     showToast("开发者会话已过期，请重新登录");
     throw new Error("请重新登录开发者");
+  }
+  if (!response.ok || !data.isAdmin || data.version !== "20261225.4") {
+    throw new Error("视频工具前后端版本未同步，请稍后刷新官网（需要 20261225.4）");
   }
 }
 
@@ -2354,7 +2357,7 @@ function initVideoTool() {
       const sources = Array.isArray(data.sources) ? data.sources : [];
       const douyin = /(^|\.)(douyin\.com|iesdouyin\.com)$/i.test(new URL(videoUrl).hostname);
       status.textContent = sources.length ? (sources[0].localPlan ? "浏览器直连成功，已识别 M3U8 清单" : `识别到 ${sources.length} 个视频来源`) :
-        douyin ? "抖音分享链接已识别，网页未提供公开视频文件地址。可打开原页面使用平台下载，或粘贴直接视频链接。" :
+        douyin ? "抖音链接已识别，网页未返回公开视频数据。可打开原页面使用平台下载，或粘贴视频直链。" :
         "未识别到公开视频文件地址；可打开原网页或提供直接视频链接。";
       if (!sources.length) {
         results.replaceChildren(el("a",{href:data.pageUrl||videoUrl,target:"_blank",rel:"noopener noreferrer",className:"btn btn--sm",textContent:"打开原网页"}));

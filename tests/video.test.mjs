@@ -278,3 +278,67 @@ test("hybrid browser HLS retries a CORS-blocked segment via authenticated server
   const denied=await handleVideoApi(req("hls-segment","http://127.0.0.1/a.ts",cookie),env,()=>assert.fail());
   assert.equal(denied.status,403);
 });
+
+test("Douyin public router-data resolves the exact target work, excluding unrelated audio and recommendations", () => {
+  const id="7721959413548398827";
+  const intended="https://video.example.org/playwm?id=target&signature=original";
+  const another="https://video.example.org/play?id=recommendation";
+  const state={loaderData:{ "video_(id)/page":{videoInfoRes:{item_list:[
+    {aweme_id:"9999999999999999999",video:{play_addr:{url_list:[another]}}},
+    {aweme_id:id,video:{play_addr:{url_list:[intended]},cover:{url_list:["https://img.example.org/cover.jpg"]}},
+      music:{play_url:{url_list:["https://audio.example.org/music.mp3"]}}}
+  ]}}}};
+  const html=`<script>window._ROUTER_DATA = ${JSON.stringify(state)}; console.log("not executed");</script>`;
+  assert.deepEqual(extractVideoSources(html,`https://www.iesdouyin.com/share/video/${id}/`,env),[
+    {url:intended,format:"MP4",downloadable:true}
+  ]);
+  assert.deepEqual(extractVideoSources(html,"https://www.iesdouyin.com/share/video/1111111111111111111/",env),[]);
+});
+
+test("Douyin encoded hydration state, short-link redirect and unchanged media address", async () => {
+  const id="7721959413548398827";
+  const page=`https://www.douyin.com/video/${id}`;
+  const source="https://cdn.example.org/video.mp4?signature=original";
+  const state={itemInfo:{itemStruct:{id,video:{playAddr:[{src:source}]}}}};
+  const html=`<script id="RENDER_DATA" type="application/json">${encodeURIComponent(JSON.stringify(state))}</script>`;
+  const cookie=await login();
+  const short="https://v.douyin.com/synthetic/";
+  let calls=0;
+  const response=await handleVideoApi(req("resolve","复制打开抖音 "+short+" 分享",cookie),env,async url=>{
+    calls++;
+    if(url===short)return new Response(null,{status:302,headers:{location:page}});
+    assert.equal(url,page);
+    return new Response(html,{headers:{"content-type":"text/html"}});
+  });
+  assert.equal(response.status,200);
+  assert.equal(calls,2);
+  assert.deepEqual((await response.json()).sources,[{url:source,format:"MP4",downloadable:true}]);
+});
+
+test("video build endpoint requires developer session and exposes synchronized build marker", async () => {
+  const path=origin+"/api/admin/video/version";
+  assert.equal((await worker.fetch(new Request(path),env)).status,401);
+  const cookie=await login();
+  const response=await worker.fetch(new Request(path,{headers:{cookie}}),env);
+  assert.equal(response.status,200);
+  assert.deepEqual(await response.json(),{isAdmin:true,version:"20261225.4"});
+  assert.equal(response.headers.get("cache-control"),"private, no-store");
+});
+
+test("Douyin retries alternate public desktop/share representation of same work", async () => {
+  const id="7721959413548398827";
+  const mobile=`https://www.iesdouyin.com/share/video/${id}/`;
+  const desktop=`https://www.douyin.com/video/${id}`;
+  const url="https://cdn.example.org/playwm?auth=unchanged";
+  const html=`<script>window._ROUTER_DATA = ${JSON.stringify({item_list:[{aweme_id:id,video:{play_addr:{url_list:[url]}}}]})};</script>`;
+  const cookie=await login();
+  const seen=[];
+  const response=await handleVideoApi(req("resolve",mobile,cookie),env,async source=>{
+    seen.push(source);
+    assert.ok([mobile,desktop].includes(source));
+    return new Response(source===mobile?"<html></html>":html,{headers:{"content-type":"text/html"}});
+  });
+  assert.equal(response.status,200);
+  assert.deepEqual(seen,[mobile,desktop]);
+  assert.deepEqual((await response.json()).sources,[{url,format:"MP4",downloadable:true}]);
+});

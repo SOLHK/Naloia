@@ -1,6 +1,8 @@
 import { isAdminRequest } from "./feedback.js";
 import { VideoError, allowedUrl, mediaExtension, normalizeVideoInput, parseHlsPlaylist, readBytes } from "../public/video-helpers.js";
 export { parseHlsPlaylist };
+import { extractPublicDouyinUrls, douyinVideoId } from "./douyin-public.js";
+const VIDEO_BUILD = "20261225.4";
 
 const MAX_HTML_BYTES = 2 * 1024 * 1024;
 const HLS_BATCH_SIZE = 6;
@@ -133,6 +135,7 @@ export function extractVideoSources(html, pageUrl, env) {
     const a = attributes(match[0]);
     if (/^(?:og:video(?::(?:url|secure_url))?|twitter:player:stream)$/i.test(a.property || a.name || "")) add(a.content);
   }
+  for (const url of extractPublicDouyinUrls(html, pageUrl)) add(url, "video/mp4");
   // Public structured metadata may declare a video content URL even without a file suffix.
   for (const match of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
     const a = attributes(match[1]);
@@ -226,12 +229,16 @@ async function hlsChunk(plan, body, env, fetchImpl) {
 
 export async function handleVideoApi(request, env, fetchImpl = fetch) {
   if (!(await isAdminRequest(request, env))) return json({ error: "仅开发者可使用视频工具，请重新登录" }, 401);
-  if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
   const origin = request.headers.get("origin");
   if ((origin && origin !== new URL(request.url).origin) || request.headers.get("sec-fetch-site") === "cross-site") {
     return json({ error: "不允许跨站请求" }, 403);
   }
   const path = new URL(request.url).pathname;
+  if (path === "/api/admin/video/version") {
+    if (request.method !== "GET") return json({error:"Method not allowed"},405);
+    return json({isAdmin:true,version:VIDEO_BUILD});
+  }
+  if (request.method !== "POST") return json({error:"Method not allowed"},405);
   try {
     if (!["/api/admin/video/resolve", "/api/admin/video/download", "/api/admin/video/hls-chunk", "/api/admin/video/hls-segment"].includes(path)) return json({ error: "Not Found" }, 404);
     const contentType = request.headers.get("content-type") || "";
@@ -297,6 +304,24 @@ export async function handleVideoApi(request, env, fetchImpl = fetch) {
     }
     const html = await readHtml(response);
     const sources = extractVideoSources(html, url.href, env);
+    const douyinId = douyinVideoId(url.href);
+    if (!sources.length && douyinId) {
+      // Try the other public representation of the same work, without a private API or client signature.
+      const alternate = url.hostname.endsWith("iesdouyin.com")
+        ? `https://www.douyin.com/video/${douyinId}`
+        : `https://www.iesdouyin.com/share/video/${douyinId}/`;
+      try {
+        const alt = await fetchPublic(alternate,env,fetchImpl);
+        if (douyinVideoId(alt.url.href) !== douyinId || !["text/html","application/xhtml+xml"].includes(mimeType(alt.response))) {
+          await cancelBody(alt.response);
+        } else {
+          const altSources = extractVideoSources(await readHtml(alt.response),alt.url.href,env);
+          if (altSources.length) return json({sources:altSources,pageUrl:alt.url.href});
+        }
+      } catch {
+        // Original public page is still usable; keep the normal no-sources result.
+      }
+    }
     return json({ sources, pageUrl: url.href });
   } catch (error) {
     if (error instanceof VideoError) return json({ error: error.message }, error.status);
