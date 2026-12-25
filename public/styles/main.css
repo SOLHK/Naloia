@@ -2416,14 +2416,12 @@ body:has(.site-dialog[open]) {
 .video-tool__form {
   margin-top: var(--space-3);
 }
-.video-tool__confirm,
 .video-tool__result {
   display: flex;
   align-items: center;
   gap: var(--space-2);
   font-size: var(--text-sm);
 }
-.video-tool__confirm input { flex: 0 0 auto; }
 .video-tool__results { display: grid; gap: var(--space-2); }
 .video-tool__result {
   justify-content: space-between;

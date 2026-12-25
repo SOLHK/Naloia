@@ -18,12 +18,12 @@ function req(path, url, cookie, extras = {}) {
   return new Request(origin + "/api/admin/video/" + path, {
     method: "POST",
     headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}), ...(extras.headers || {}) },
-    body: JSON.stringify({ url, authorized: true, ...extras.body })
+    body: JSON.stringify({ url, ...extras.body })
   });
 }
 
 test("video endpoints reject unsigned and forged sessions without fetching", async () => {
-  for (const path of ["resolve", "download"]) {
+  for (const path of ["resolve", "download", "hls-chunk"]) {
     for (const cookie of [undefined, "naloia_admin=9999999999999." + "a".repeat(64)]) {
       const response = await handleVideoApi(req(path, "https://media.example.org/video.mp4", cookie), env, () => {
         assert.fail("unauthenticated network call");
@@ -45,19 +45,18 @@ test("extracts permitted explicit video sources, resolves relative URLs and reje
   assert.deepEqual(sources.map(s => [s.url,s.format,s.downloadable]), [
     ["https://media.example.org/clips/a.mp4?x=1&y=2","MP4",true],
     ["https://cdn.example.org/a.webm","WEBM",true],
-    ["https://media.example.org/media/a.m3u8","HLS",false]
+    ["https://media.example.org/media/a.m3u8","HLS",true]
   ]);
 });
 
-test("blocks bad URLs, unauthorized downloads, cross-site requests, unconfigured hosts, and redirect escapes", async () => {
+test("blocks bad URLs, cross-site requests, unsupported hosts, and redirect escapes", async () => {
   const cookie = await login();
   const never = () => assert.fail("unexpected external fetch");
   for (const url of ["http://media.example.org/a.mp4", "https://127.0.0.1/a.mp4", "https://media.example.org:8080/a.mp4", "https://user@media.example.org/a.mp4", "https://media.example.org.evil.org/a.mp4"]) {
     assert.equal((await handleVideoApi(req("resolve",url,cookie),env,never)).status,403);
   }
-  assert.equal((await handleVideoApi(req("resolve","https://media.example.org/a.mp4",cookie,{body:{authorized:false}}),env,never)).status,400);
   assert.equal((await handleVideoApi(req("download","https://media.example.org/a.mp4",cookie,{headers:{origin:"https://other.example"}}),env,never)).status,403);
-  assert.equal((await handleVideoApi(req("resolve","https://media.example.org/a.mp4",cookie),{ADMIN_PASSWORD:env.ADMIN_PASSWORD},never)).status,503);
+  assert.equal((await handleVideoApi(req("resolve","https://media.example.org/a.mp4",cookie),{ADMIN_PASSWORD:env.ADMIN_PASSWORD},never)).status,403);
   let calls = 0;
   const response = await handleVideoApi(req("resolve","https://media.example.org/page",cookie),env,async () => {
     calls++;
@@ -87,8 +86,6 @@ test("authenticated resolve discovers HTML sources and streams direct videos pri
   assert.equal(await download.text(),"fake-video-bytes");
   const html = await handleVideoApi(req("download",sources[0].url,cookie),env,async () => new Response("<html>",{headers:{"content-type":"text/html"}}));
   assert.equal(html.status,415);
-  const hls = await handleVideoApi(req("download","https://media.example.org/a.m3u8",cookie),env,() => assert.fail());
-  assert.equal(hls.status,415);
   const blocked = await handleVideoApi(req("resolve","https://media.example.org/page",cookie),env,async () => new Response("Forbidden",{status:403}));
   assert.equal(blocked.status,502);
   assert.match((await blocked.json()).error,/403/);
@@ -100,7 +97,80 @@ test("limits HTML size and accepts standard browser download form", async () => 
     new Response("x".repeat(2*1024*1024+1),{headers:{"content-type":"text/html"}}));
   assert.equal(over.status,413);
   const form = new Request(origin+"/api/admin/video/download",{method:"POST",headers:{cookie, origin},
-    body:new URLSearchParams({url:"https://media.example.org/a.mp4",authorized:"true"})});
+    body:new URLSearchParams({url:"https://media.example.org/a.mp4"})});
   const response = await handleVideoApi(form,env,async () => new Response("mock",{headers:{"content-type":"video/mp4"}}));
   assert.equal(response.status,200);
+});
+
+test("HLS signed URLs are preserved, standard AES-128 segments merge in order without extra confirmation", async () => {
+  const cookie = await login();
+  const manifest = "https://op.rfcbyf.cn/video/test.m3u8?auth_key=synthetic-signature";
+  const keyUrl = "https://qw.xqysih.cn/key?auth_key=synthetic-key";
+  const segment1 = "https://qw.xqysih.cn/one.ts?auth_key=synthetic-segment-1";
+  const segment2 = "https://qw.xqysih.cn/two.ts?auth_key=synthetic-segment-2";
+  const key = new Uint8Array(16).fill(7);
+  const iv = new Uint8Array(16).fill(3);
+  const keyObj = await crypto.subtle.importKey("raw",key,"AES-CBC",false,["encrypt"]);
+  const rawSegments = [new Uint8Array(188).fill(1),new Uint8Array(188).fill(2)];
+  for (const segment of rawSegments) segment[0] = 0x47;
+  const encrypted = await Promise.all(rawSegments.map(s => crypto.subtle.encrypt({name:"AES-CBC",iv},keyObj,s)));
+  const playlist = `#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-MEDIA-SEQUENCE:5
+#EXT-X-KEY:METHOD=AES-128,URI="${keyUrl}",IV=0x03030303030303030303030303030303
+#EXTINF:5,
+${segment1}
+#EXTINF:4,
+${segment2}
+#EXT-X-ENDLIST`;
+  const requests = [];
+  const mock = async url => {
+    requests.push(url);
+    if (url === manifest) return new Response(playlist,{headers:{"content-type":"application/vnd.apple.mpegurl"}});
+    if (url === keyUrl) return new Response(key);
+    if (url === segment1) return new Response(encrypted[0]);
+    if (url === segment2) return new Response(encrypted[1]);
+    assert.fail("unexpected source");
+  };
+  const resolve = await handleVideoApi(req("resolve",manifest,cookie),env,mock);
+  assert.equal(resolve.status,200);
+  const [{fingerprint,segmentCount,duration,downloadable}] = (await resolve.json()).sources;
+  assert.deepEqual([segmentCount,duration,downloadable],[2,9,true]);
+  assert.deepEqual(requests,[manifest]);
+  requests.length=0;
+  const chunk = await handleVideoApi(req("hls-chunk",manifest,cookie,{body:{start:0,fingerprint}}),env,mock);
+  assert.equal(chunk.status,200);
+  assert.equal(chunk.headers.get("content-type"),"video/mp2t");
+  assert.deepEqual([...new Uint8Array(await chunk.arrayBuffer())],[...rawSegments[0],...rawSegments[1]]);
+  assert.deepEqual(requests,[manifest,keyUrl,segment1,segment2]);
+});
+
+test("HLS rejects DRM, live playlists, modified plans and disallowed segment hosts", async () => {
+  const cookie = await login();
+  const url = "https://media.example.org/test.m3u8";
+  const resolve = text => handleVideoApi(req("resolve",url,cookie),env,async()=>new Response(text));
+  assert.equal((await resolve("#EXTM3U\n#EXTINF:5,\na.ts")).status,415);
+  assert.equal((await resolve('#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="key"\n#EXTINF:5,\na.ts\n#EXT-X-ENDLIST')).status,415);
+  assert.equal((await resolve("#EXTM3U\n#EXTINF:5,\nhttps://evil.example.org/a.ts\n#EXT-X-ENDLIST")).status,403);
+  const chunk = await handleVideoApi(req("hls-chunk",url,cookie,{body:{start:0,fingerprint:"wrong"}}),env,async()=>new Response("#EXTM3U\n#EXTINF:5,\na.ts\n#EXT-X-ENDLIST"));
+  assert.equal(chunk.status,409);
+});
+
+test("HLS splits long VOD into independent batches without external key requests for clear segments", async () => {
+  const cookie = await login();
+  const url = "https://media.example.org/test.m3u8";
+  const playlist = "#EXTM3U\n"+Array.from({length:49},(_,i)=>`#EXTINF:5,\n${i}.ts`).join("\n")+"\n#EXT-X-ENDLIST";
+  const segment = new Uint8Array(188); segment[0]=0x47;
+  let calls=0;
+  const mock=async u=>{calls++;return new Response(u===url?playlist:segment);};
+  const r=await handleVideoApi(req("resolve",url,cookie),env,mock);
+  const [plan]=(await r.json()).sources;
+  assert.equal(plan.segmentCount,49);
+  for(let start=0;start<49;start+=plan.batchSize){
+    calls=0;
+    const res=await handleVideoApi(req("hls-chunk",url,cookie,{body:{start,fingerprint:plan.fingerprint}}),env,mock);
+    assert.equal(res.status,200);
+    assert.equal((await res.arrayBuffer()).byteLength,Math.min(6,49-start)*188);
+    assert.ok(calls<=7);
+  }
 });

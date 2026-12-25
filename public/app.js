@@ -783,7 +783,7 @@ function buildCommandItems(query) {
     ...(state.isAdmin ? [{
       group: "开发者工具",
       title: "视频解析与下载",
-      sub: "解析已授权的视频链接",
+      sub: "解析网页或视频链接",
       keywords: "video download 视频 解析 下载",
       action: () => {
         closeCommandPalette();
@@ -2163,12 +2163,15 @@ async function markAllFeedbackSeen() {
 
 /* --- Developer-only video utility --- */
 let videoResolveController;
+let videoDownloadController;
 function updateVideoToolUI(isAdmin) {
   const panel = document.getElementById("developer-video-tool");
   panel.hidden = !isAdmin;
   if (!isAdmin) {
     videoResolveController?.abort();
+    videoDownloadController?.abort();
     videoResolveController = null;
+    videoDownloadController = null;
     document.getElementById("developer-video-details").open = false;
     document.getElementById("developer-video-form").reset();
     document.getElementById("developer-video-results").replaceChildren();
@@ -2177,22 +2180,85 @@ function updateVideoToolUI(isAdmin) {
   }
 }
 
+async function downloadHls(source, button, status) {
+  if (!state.isAdmin || videoDownloadController) return;
+  const controller = new AbortController();
+  videoDownloadController = controller;
+  button.disabled = true;
+  const MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024;
+  const parts = [];
+  let bytes = 0;
+  try {
+    const post = (endpoint, body) => fetch(endpoint, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify(body), signal: controller.signal
+    });
+    status.textContent = "正在读取 M3U8 清单…";
+    let plan = source;
+    if (!plan.segmentCount || !plan.fingerprint) {
+      const response = await post("/api/admin/video/resolve", { url: source.url });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "读取清单失败");
+      plan = data.sources?.find(item => item.format === "HLS" && item.segmentCount);
+      if (!plan) throw new Error("未识别到支持的 M3U8 清单");
+    }
+    if (!Number.isInteger(plan.batchSize) || plan.batchSize <= 0 || !Number.isInteger(plan.segmentCount)) throw new Error("清单格式错误");
+    for (let start = 0; start < plan.segmentCount; start += plan.batchSize) {
+      status.textContent = `正在下载分片 ${start}/${plan.segmentCount} · ${formatBytes(bytes) || "0 KB"}`;
+      const response = await post("/api/admin/video/hls-chunk", { url: plan.url, start, fingerprint: plan.fingerprint });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        if (response.status === 401) {
+          state.isAdmin = false; updateAdminButtonUI(); updateUserAccountUI();
+          showToast("开发者会话已过期，请重新登录");
+        }
+        throw new Error(data.error || `下载失败（HTTP ${response.status}）`);
+      }
+      const reader = response.body.getReader();
+      try {
+        while (true) {
+          const {done, value} = await reader.read();
+          if (done) break;
+          bytes += value.byteLength;
+          if (bytes > MAX_DOWNLOAD_BYTES) throw new Error("视频超过网页合并的 256 MB 限制");
+          parts.push(value);
+        }
+      } finally { try { await reader.cancel(); } catch {} }
+    }
+    if (controller.signal.aborted || !state.isAdmin) return;
+    const blob = new Blob(parts, {type:"video/mp2t"});
+    const url = URL.createObjectURL(blob);
+    const link = el("a", {href:url,download:"naloia-video.ts"});
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    status.textContent = `已合并 ${plan.segmentCount} 个分片 · ${formatBytes(bytes)}，文件已交给浏览器保存。`;
+  } catch (error) {
+    if (!controller.signal.aborted && state.isAdmin) status.textContent = error.message || "下载失败，请重新解析";
+  } finally {
+    if (videoDownloadController === controller) videoDownloadController = null;
+    button.disabled = false;
+  }
+}
+
 function initVideoTool() {
   const form = document.getElementById("developer-video-form");
   const results = document.getElementById("developer-video-results");
   const status = document.getElementById("developer-video-status");
   const button = document.getElementById("developer-video-submit");
-  const authorized = document.getElementById("developer-video-authorized");
   form.addEventListener("input", () => {
     videoResolveController?.abort();
+    videoDownloadController?.abort();
     videoResolveController = null;
+    videoDownloadController = null;
     button.disabled = false;
     results.replaceChildren();
     status.textContent = "";
   });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (!state.isAdmin || !authorized.checked) return;
+    if (!state.isAdmin) return;
     videoResolveController?.abort();
     const controller = new AbortController();
     videoResolveController = controller;
@@ -2203,7 +2269,7 @@ function initVideoTool() {
       const response = await fetch("/api/admin/video/resolve", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ url: document.getElementById("developer-video-url").value.trim(), authorized: true }),
+        body: JSON.stringify({ url: document.getElementById("developer-video-url").value.trim() }),
         signal: controller.signal
       });
       const data = await response.json();
@@ -2225,18 +2291,27 @@ function initVideoTool() {
             el("p", { className: "field__hint", textContent: new URL(source.url).hostname })
           ])
         ]);
-        if (source.downloadable) {
+        if (source.format === "HLS" && source.downloadable) {
+          const downloadBtn = el("button", {
+            type: "button", className: "btn btn--primary btn--sm",
+            textContent: "下载 TS 视频",
+            onClick: () => downloadHls(source, downloadBtn, status)
+          });
+          row.append(downloadBtn);
+          if (source.segmentCount) row.firstElementChild.append(
+            el("p", { className: "field__hint", textContent: `${source.segmentCount} 个分片 · ${Math.floor(source.duration/60)} 分 ${source.duration%60} 秒` })
+          );
+        } else if (source.downloadable) {
           const download = el("form", { method: "post", action: "/api/admin/video/download", target: "_blank" }, [
             el("input", { type: "hidden", name: "url", value: source.url }),
-            el("input", { type: "hidden", name: "authorized", value: "true" }),
             el("button", { type: "submit", className: "btn btn--sm", textContent: "下载视频" })
           ]);
           download.addEventListener("submit", event => {
-            if (!state.isAdmin || !authorized.checked) event.preventDefault();
+            if (!state.isAdmin) event.preventDefault();
           });
           row.append(download);
         } else {
-          row.append(el("span", { className: "field__hint", textContent: "暂不支持分片合并" }));
+          row.append(el("span", { className: "field__hint", textContent: "暂不支持该格式" }));
         }
         return row;
       }));

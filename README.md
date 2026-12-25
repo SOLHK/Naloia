@@ -54,6 +54,5 @@ npm run deploy
 ## 开发者视频工具
 
 登录现有开发者工作台，展开「视频解析与下载」（也可通过快捷搜索进入）。
-仅限有下载权利的视频，解析和下载接口每次均验证签名开发者会话，响应不缓存。
-在 Cloudflare Worker 的设置中配置变量 `VIDEO_ALLOWED_HOSTS`（逗号分隔的精确 HTTPS 域名，不允许通配符；网页域名与授权视频 CDN 域名均需列入）。未配置时不会访问第三方来源。
-支持直接视频 URL、HTML video/source、带视频文件扩展名的 Open Graph 视频元数据，以及 HLS 识别；MP4、WebM、MOV、M4V、OGV 可流式下载。暂不支持 HLS 分片合并、动态播放器、登录限制、DRM 或来源防护绕过。
+解析和下载接口每次均验证签名开发者会话，响应不缓存。已内置参考视频的清单与 CDN 域名；如需增加来源，可通过 Cloudflare 变量 `VIDEO_ALLOWED_HOSTS` 添加逗号分隔的精确 HTTPS 域名。
+支持网页 video/source、MP4、WebM、MOV 等直链及 M3U8 点播。HLS 支持普通 MPEG-TS、标准 AES-128（来源正常提供密钥时）、多清晰度主清单（无分离音轨），按批次下载并合并为 TS 文件，浏览器合并上限 256 MB。暂不支持 DRM、直播、fMP4、独立音轨、字节范围或不连续分片。
