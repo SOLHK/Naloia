@@ -18,7 +18,7 @@
         } catch (e) {}
       })();
     </script>
-    <link rel="stylesheet" href="styles/main.css?v=20261225hls" />
+    <link rel="stylesheet" href="styles/main.css?v=20261225public" />
   </head>
   <body>
     <header class="topbar">
@@ -659,10 +659,10 @@
               <form class="form-stack video-tool__form" id="developer-video-form">
                 <label class="field">
                   <span class="field__label">网页或视频链接</span>
-                  <input class="input-control" id="developer-video-url" type="url" required maxlength="4096" placeholder="https://…" autocomplete="off" />
+                  <input class="input-control" id="developer-video-url" type="url" required maxlength="4096" placeholder="https:// 或 http://…" autocomplete="off" />
                 </label>
                 <button class="btn btn--primary" type="submit" id="developer-video-submit">解析视频</button>
-                <p class="field__hint">支持网页视频、MP4、WebM、MOV 直链及 M3U8 点播视频。M3U8 合并为 TS 文件。</p>
+                <p class="field__hint">支持任意公网来源的网页视频、MP4、WebM、MOV、MKV 等直链及 M3U8 点播视频。M3U8 合并为 TS 文件。</p>
                 <p role="status" id="developer-video-status" class="field__hint" aria-live="polite"></p>
               </form>
               <div class="video-tool__results" id="developer-video-results"></div>
@@ -1078,7 +1078,7 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite" data-visible="false"></div>
 
-    <script type="module" src="app.js?v=20261225hls"></script>
+    <script type="module" src="app.js?v=20261225public"></script>
   </body>
 </html>
 

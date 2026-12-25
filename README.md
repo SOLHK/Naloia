@@ -54,5 +54,5 @@ npm run deploy
 ## 开发者视频工具
 
 登录现有开发者工作台，展开「视频解析与下载」（也可通过快捷搜索进入）。
-解析和下载接口每次均验证签名开发者会话，响应不缓存。已内置参考视频的清单与 CDN 域名；如需增加来源，可通过 Cloudflare 变量 `VIDEO_ALLOWED_HOSTS` 添加逗号分隔的精确 HTTPS 域名。
-支持网页 video/source、MP4、WebM、MOV 等直链及 M3U8 点播。HLS 支持普通 MPEG-TS、标准 AES-128（来源正常提供密钥时）、多清晰度主清单（无分离音轨），按批次下载并合并为 TS 文件，浏览器合并上限 256 MB。暂不支持 DRM、直播、fMP4、独立音轨、字节范围或不连续分片。
+解析和下载接口每次均验证签名开发者会话，响应不缓存。不限制公网 HTTP(S) 域名，旧 `VIDEO_ALLOWED_HOSTS` 配置不再使用。每次重定向都会校验 URL；生产 Cloudflare Workers 启用 `global_fetch_strictly_public`，依赖平台出站 IP 防护阻止私网和内部 IP。仅在可信本地环境使用 wrangler dev，不向公网暴露本地开发服务器。
+支持网页 video/source、MP4、WebM、MOV、MKV、AVI、TS 等直链及 M3U8 点播。HLS 支持普通 MPEG-TS、标准 AES-128（来源正常提供密钥时）、多清晰度主清单（无分离音轨），按批次下载并合并为 TS 文件，浏览器合并上限 256 MB。暂不支持 DRM、直播、fMP4、独立音轨、字节范围或不连续分片。
