@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import worker from "../src/worker.js";
 import { extractVideoSources, handleVideoApi } from "../src/video.js";
+import { normalizeVideoInput } from "../public/video-helpers.js";
+import { resolveBrowserHls, downloadBrowserHls } from "../public/video-native.js";
 
 const env = { ADMIN_PASSWORD: "test-password" };
 const origin = "https://naloia.example";
@@ -23,7 +25,7 @@ function req(path, url, cookie, extras = {}) {
 }
 
 test("video endpoints reject unsigned and forged sessions without fetching", async () => {
-  for (const path of ["resolve", "download", "hls-chunk"]) {
+  for (const path of ["resolve", "download", "hls-chunk", "hls-segment"]) {
     for (const cookie of [undefined, "naloia_admin=9999999999999." + "a".repeat(64)]) {
       const response = await handleVideoApi(req(path, "https://media.example.org/video.mp4", cookie), env, () => {
         assert.fail("unauthenticated network call");
@@ -54,7 +56,7 @@ test("blocks private URLs, cross-site requests and private redirect escapes", as
   const cookie = await login();
   const never = () => assert.fail("unexpected external fetch");
   for (const url of ["ftp://media.example.org/a.mp4", "https://127.0.0.1/a.mp4", "https://2130706433/a.mp4", "https://[::1]/a.mp4", "https://media.example.org:8080/a.mp4", "https://user@media.example.org/a.mp4", "http://router.home.arpa/a.mp4", "https://localhost./a.mp4", "http://metadata.google.internal/a.mp4"]) {
-    assert.equal((await handleVideoApi(req("resolve",url,cookie),env,never)).status,403);
+    assert.equal((await handleVideoApi(req("resolve",url,cookie),env,never)).status,url.startsWith("ftp:")?400:403);
   }
   assert.equal((await handleVideoApi(req("download","https://media.example.org/a.mp4",cookie,{headers:{origin:"https://other.example"}}),env,never)).status,403);
   let calls = 0;
@@ -206,4 +208,73 @@ test("HLS accepts manifest, key and TS segments across different new public doma
     `#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-KEY:METHOD=AES-128,URI="https://brand-new-keys.example.org/key"\n#EXTINF:5,\n${segment}\n#EXT-X-ENDLIST`));
   assert.equal(r.status,200);
   assert.equal((await r.json()).sources[0].segmentCount,1);
+});
+
+test("extracts URL from share text and preserves complete signed query", async () => {
+  const url = "https://v.douyin.com/example/";
+  assert.equal(normalizeVideoInput("8.94 复制打开抖音，看看作品 " + url + " abc:/ :7pm"),url);
+  const signed = "https://media.example.org/a.m3u8?auth_key=abc-def&v=3&time=0&project_id=test&pv=1";
+  assert.equal(normalizeVideoInput(signed),signed);
+  const cookie = await login();
+  const actual = await handleVideoApi(req("resolve","分享文案 "+url+" 复制打开",cookie),env,async (source)=>{
+    assert.equal(source,url);
+    return new Response("<html></html>",{headers:{"content-type":"text/html"}});
+  });
+  assert.equal(actual.status,200);
+  assert.equal((await actual.json()).pageUrl,url);
+});
+
+test("public JSON-LD video metadata is extracted without running page scripts", () => {
+  const page = '<script type="application/ld+json">'+JSON.stringify({"@context":"https://schema.org","@graph":[
+    {"@type":"VideoObject","contentUrl":"https://new.example.org/play?id=1","encodingFormat":"video/mp4"},
+    {"@type":"VideoObject","contentUrl":"http://127.0.0.1/private.mp4"}
+  ]})+'</script><script>const a="https://evil.example.org/fake.mp4"</script>';
+  assert.deepEqual(extractVideoSources(page,"https://base.example.org/page",env),[
+    {url:"https://new.example.org/play?id=1",format:"MP4",downloadable:true}
+  ]);
+});
+
+test("browser-first HLS fetch uses ordinary CORS, preserves signature and merges synthetic AES-128 data", async () => {
+  const manifest = "https://media.example.org/a.m3u8?auth=abc";
+  const segment = "https://cdn.example.org/a.ts?auth=def";
+  const keyUrl = "https://keys.example.org/key?auth=ghi";
+  const key = new Uint8Array(16).fill(8);
+  const raw = new Uint8Array(188); raw[0]=0x47;
+  const iv = new Uint8Array(16);
+  const encrypted = await crypto.subtle.encrypt({name:"AES-CBC",iv},await crypto.subtle.importKey("raw",key,"AES-CBC",false,["encrypt"]),raw);
+  const playlist = `#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="${keyUrl}",IV=0x0\n#EXTINF:5,\n${segment}\n#EXT-X-ENDLIST`;
+  const seen = [];
+  const mock = async (url,options) => {
+    seen.push(url);
+    assert.equal(options.mode,"cors");assert.equal(options.credentials,"omit");
+    if (url===manifest) return new Response(playlist);
+    if (url===keyUrl) return new Response(key);
+    if (url===segment) return new Response(encrypted);
+    assert.fail("unexpected URL");
+  };
+  const signal=new AbortController().signal;
+  const plan=await resolveBrowserHls(manifest,signal,mock);
+  const result=await downloadBrowserHls(plan,signal,()=>{},mock);
+  assert.deepEqual(new Uint8Array(await result.blob.arrayBuffer()),raw);
+  assert.deepEqual(seen,[manifest,keyUrl,segment]);
+});
+
+test("hybrid browser HLS retries a CORS-blocked segment via authenticated server without reloading manifest", async () => {
+  const manifest="https://media.example.org/a.m3u8";
+  const segment="https://cdn.example.org/a.ts";
+  const raw=new Uint8Array(188);raw[0]=0x47;
+  const signal=new AbortController().signal;
+  const plan=await resolveBrowserHls(manifest,signal,async()=>new Response(`#EXTM3U\n#EXTINF:5,\n${segment}\n#EXT-X-ENDLIST`));
+  const cookie=await login();
+  const result=await downloadBrowserHls(plan,signal,()=>{},async()=>{throw new TypeError("CORS");},async item=>{
+    const response=await handleVideoApi(req("hls-segment",item.url,cookie,{body:{key:null}}),env,async source=>{
+      assert.equal(source,segment);
+      return new Response(raw);
+    });
+    assert.equal(response.status,200);
+    return new Uint8Array(await response.arrayBuffer());
+  });
+  assert.deepEqual(new Uint8Array(await result.blob.arrayBuffer()),raw);
+  const denied=await handleVideoApi(req("hls-segment","http://127.0.0.1/a.ts",cookie),env,()=>assert.fail());
+  assert.equal(denied.status,403);
 });

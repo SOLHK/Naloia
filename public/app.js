@@ -2,6 +2,8 @@ import {
   ATTACHMENT_RETENTION_DAYS, ATTACHMENT_RETENTION_MS, ATTACHMENTS_EXPIRED_MESSAGE, FEEDBACK_STATUS_LABELS
 } from "./feedback-status.js";
 import { initRewardDialogs, showFeedbackSuccess } from "./reward.js";
+import { normalizeVideoInput, mediaExtension, readBytes } from "./video-helpers.js?v=20261225native";
+import { resolveBrowserHls, downloadBrowserHls, MAX_BROWSER_BYTES } from "./video-native.js?v=20261225native";
 
 const state = {
   plugins: [],
@@ -2164,10 +2166,16 @@ async function markAllFeedbackSeen() {
 /* --- Developer-only video utility --- */
 let videoResolveController;
 let videoDownloadController;
+let savedVideoObjectUrl;
+function clearSavedVideoUrl() {
+  if (savedVideoObjectUrl) URL.revokeObjectURL(savedVideoObjectUrl);
+  savedVideoObjectUrl = null;
+}
 function updateVideoToolUI(isAdmin) {
   const panel = document.getElementById("developer-video-tool");
   panel.hidden = !isAdmin;
   if (!isAdmin) {
+    clearSavedVideoUrl();
     videoResolveController?.abort();
     videoDownloadController?.abort();
     videoResolveController = null;
@@ -2180,62 +2188,110 @@ function updateVideoToolUI(isAdmin) {
   }
 }
 
+async function ensureVideoAdmin(signal) {
+  const response = await fetch("/api/admin/me", {cache:"no-store", signal});
+  const data = await response.json();
+  if (!response.ok || !data.isAdmin) {
+    state.isAdmin = false;
+    updateAdminButtonUI(); updateUserAccountUI();
+    showToast("开发者会话已过期，请重新登录");
+    throw new Error("请重新登录开发者");
+  }
+}
+
+async function videoPost(endpoint, body, signal) {
+  const response = await fetch(endpoint, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify(body), signal
+  });
+  if (response.status === 401) {
+    state.isAdmin = false; updateAdminButtonUI(); updateUserAccountUI();
+    showToast("开发者会话已过期，请重新登录");
+  }
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(data.error || `请求失败（HTTP ${response.status}）`);
+  }
+  return response;
+}
+
+async function downloadWorkerHls(source, signal, status) {
+  let plan = source;
+  if (!plan.segmentCount || !plan.fingerprint || !plan.batchSize) {
+    const response = await videoPost("/api/admin/video/resolve", {url:source.url}, signal);
+    const data = await response.json();
+    plan = data.sources?.find(item => item.format === "HLS" && item.segmentCount);
+    if (!plan) throw new Error("未识别到支持的 M3U8 清单");
+  }
+  if (!Number.isInteger(plan.batchSize) || plan.batchSize <= 0 || !Number.isInteger(plan.segmentCount)) throw new Error("清单格式错误");
+  const parts = [];
+  let bytes = 0;
+  for (let start = 0; start < plan.segmentCount; start += plan.batchSize) {
+    status.textContent = `服务器下载分片 ${start}/${plan.segmentCount} · ${formatBytes(bytes) || "0 KB"}`;
+    const response = await videoPost("/api/admin/video/hls-chunk", {url:plan.url,start,fingerprint:plan.fingerprint}, signal);
+    const reader = response.body.getReader();
+    try {
+      while (true) {
+        const {done,value} = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        if (bytes > MAX_BROWSER_BYTES) throw new Error("视频超过网页合并的 256 MB 限制");
+        parts.push(value);
+      }
+    } finally { try { await reader.cancel(); } catch {} }
+  }
+  return {blob:new Blob(parts,{type:"video/mp2t"}),bytes,segmentCount:plan.segmentCount};
+}
+
 async function downloadHls(source, button, status) {
   if (!state.isAdmin || videoDownloadController) return;
   const controller = new AbortController();
   videoDownloadController = controller;
   button.disabled = true;
-  const MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024;
-  const parts = [];
-  let bytes = 0;
-  try {
-    const post = (endpoint, body) => fetch(endpoint, {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify(body), signal: controller.signal
+  const signal = controller.signal;
+  const direct = async () => {
+    const plan = source.localPlan || await resolveBrowserHls(source.url,signal);
+    return downloadBrowserHls(plan,signal,(count,total,bytes) => {
+      status.textContent = `下载分片 ${count}/${total} · ${formatBytes(bytes) || "0 KB"}`;
+    }, fetch, async (segment, signal) => {
+      status.textContent = "浏览器读取分片失败，尝试服务器中转该分片…";
+      const key = segment.key ? {
+        url:segment.key.url,iv:[...segment.key.iv].map(x=>x.toString(16).padStart(2,"0")).join("")
+      } : null;
+      const response = await videoPost("/api/admin/video/hls-segment",{url:segment.url,key},signal);
+      return readBytes(response,16*1024*1024);
     });
+  };
+  try {
+    await ensureVideoAdmin(signal);
     status.textContent = "正在读取 M3U8 清单…";
-    let plan = source;
-    if (!plan.segmentCount || !plan.fingerprint) {
-      const response = await post("/api/admin/video/resolve", { url: source.url });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "读取清单失败");
-      plan = data.sources?.find(item => item.format === "HLS" && item.segmentCount);
-      if (!plan) throw new Error("未识别到支持的 M3U8 清单");
-    }
-    if (!Number.isInteger(plan.batchSize) || plan.batchSize <= 0 || !Number.isInteger(plan.segmentCount)) throw new Error("清单格式错误");
-    for (let start = 0; start < plan.segmentCount; start += plan.batchSize) {
-      status.textContent = `正在下载分片 ${start}/${plan.segmentCount} · ${formatBytes(bytes) || "0 KB"}`;
-      const response = await post("/api/admin/video/hls-chunk", { url: plan.url, start, fingerprint: plan.fingerprint });
-      if (!response.ok) {
-        const data = await response.json().catch(() => ({}));
-        if (response.status === 401) {
-          state.isAdmin = false; updateAdminButtonUI(); updateUserAccountUI();
-          showToast("开发者会话已过期，请重新登录");
-        }
-        throw new Error(data.error || `下载失败（HTTP ${response.status}）`);
-      }
-      const reader = response.body.getReader();
+    let result;
+    try {
+      result = source.localPlan ? await direct() : await downloadWorkerHls(source,signal,status);
+    } catch (firstError) {
+      if (signal.aborted || !state.isAdmin || /256 MB/.test(firstError.message)) throw firstError;
+      status.textContent = source.localPlan ? "浏览器直连失败，尝试服务器下载…" : "服务器下载失败，尝试浏览器直连…";
       try {
-        while (true) {
-          const {done, value} = await reader.read();
-          if (done) break;
-          bytes += value.byteLength;
-          if (bytes > MAX_DOWNLOAD_BYTES) throw new Error("视频超过网页合并的 256 MB 限制");
-          parts.push(value);
-        }
-      } finally { try { await reader.cancel(); } catch {} }
+        result = source.localPlan ? await downloadWorkerHls(source,signal,status) : await direct();
+      } catch (secondError) {
+        throw new Error(`下载失败：${firstError.message}；备用方式：${secondError.message}`);
+      }
     }
-    if (controller.signal.aborted || !state.isAdmin) return;
-    const blob = new Blob(parts, {type:"video/mp2t"});
-    const url = URL.createObjectURL(blob);
-    const link = el("a", {href:url,download:"naloia-video.ts"});
+    if (signal.aborted || !state.isAdmin) return;
+    clearSavedVideoUrl();
+    const url = URL.createObjectURL(result.blob);
+    savedVideoObjectUrl = url;
+    const link = el("a",{href:url,download:"naloia-video.ts"});
     document.body.append(link);
     link.click();
     link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
-    status.textContent = `已合并 ${plan.segmentCount} 个分片 · ${formatBytes(bytes)}，文件已交给浏览器保存。`;
+    // A manual second tap works if iOS suppresses the automatic click after a long fetch.
+    const manual = el("a",{href:url,download:"naloia-video.ts",className:"btn btn--primary btn--sm",textContent:"保存 TS 文件"});
+    document.getElementById("developer-video-results").append(manual);
+    setTimeout(() => { if (savedVideoObjectUrl === url) clearSavedVideoUrl(); manual.remove(); }, 300000);
+    status.textContent = `已合并 ${result.segmentCount} 个分片 · ${formatBytes(result.bytes)}，可点击保存 TS 文件。`;
   } catch (error) {
-    if (!controller.signal.aborted && state.isAdmin) status.textContent = error.message || "下载失败，请重新解析";
+    if (!signal.aborted && state.isAdmin) status.textContent = error.message || "下载失败，请重新解析";
   } finally {
     if (videoDownloadController === controller) videoDownloadController = null;
     button.disabled = false;
@@ -2248,6 +2304,7 @@ function initVideoTool() {
   const status = document.getElementById("developer-video-status");
   const button = document.getElementById("developer-video-submit");
   form.addEventListener("input", () => {
+    clearSavedVideoUrl();
     videoResolveController?.abort();
     videoDownloadController?.abort();
     videoResolveController = null;
@@ -2266,24 +2323,43 @@ function initVideoTool() {
     results.replaceChildren();
     status.textContent = "正在解析…";
     try {
-      const response = await fetch("/api/admin/video/resolve", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ url: document.getElementById("developer-video-url").value.trim() }),
-        signal: controller.signal
-      });
-      const data = await response.json();
+      const videoUrl = normalizeVideoInput(document.getElementById("developer-video-url").value);
+      await ensureVideoAdmin(controller.signal);
+      let data;
+      let localError;
+      if (mediaExtension(new URL(videoUrl)) === "m3u8") {
+        status.textContent = "正在尝试浏览器直连 M3U8…";
+        try {
+          const localPlan = await resolveBrowserHls(videoUrl,controller.signal);
+          data = {sources:[{url:videoUrl,format:"HLS",downloadable:true,segmentCount:localPlan.segments.length,
+            duration:Math.round(localPlan.duration),localPlan}]};
+        } catch (error) {
+          if (controller.signal.aborted) throw error;
+          localError = error;
+        }
+      }
+      if (!data) {
+        status.textContent = "正在通过服务器解析…";
+        try {
+          const response = await videoPost("/api/admin/video/resolve",{url:videoUrl},controller.signal);
+          data = await response.json();
+        } catch (error) {
+          if (videoResolveController !== controller || !state.isAdmin) return;
+          status.textContent = localError ? `直连失败：${localError.message}；服务器：${error.message}` : error.message;
+          results.replaceChildren(el("a",{href:videoUrl,target:"_blank",rel:"noopener noreferrer",className:"btn btn--sm",textContent:"在浏览器打开原链接"}));
+          return;
+        }
+      }
       if (videoResolveController !== controller || !state.isAdmin) return;
-      if (response.status === 401) {
-        state.isAdmin = false;
-        updateAdminButtonUI();
-        updateUserAccountUI();
-        showToast("开发者会话已过期，请重新登录");
+      const sources = Array.isArray(data.sources) ? data.sources : [];
+      const douyin = /(^|\.)(douyin\.com|iesdouyin\.com)$/i.test(new URL(videoUrl).hostname);
+      status.textContent = sources.length ? (sources[0].localPlan ? "浏览器直连成功，已识别 M3U8 清单" : `识别到 ${sources.length} 个视频来源`) :
+        douyin ? "抖音分享链接已识别，网页未提供公开视频文件地址。可打开原页面使用平台下载，或粘贴直接视频链接。" :
+        "未识别到公开视频文件地址；可打开原网页或提供直接视频链接。";
+      if (!sources.length) {
+        results.replaceChildren(el("a",{href:data.pageUrl||videoUrl,target:"_blank",rel:"noopener noreferrer",className:"btn btn--sm",textContent:"打开原网页"}));
         return;
       }
-      if (!response.ok) throw new Error(data.error || "解析失败");
-      const sources = Array.isArray(data.sources) ? data.sources : [];
-      status.textContent = sources.length ? `识别到 ${sources.length} 个视频来源` : "未识别到支持的视频；动态播放器或受限来源暂不支持。";
       results.replaceChildren(...sources.map((source, index) => {
         const row = el("div", { className: "video-tool__result" }, [
           el("div", {}, [
@@ -2310,6 +2386,8 @@ function initVideoTool() {
             if (!state.isAdmin) event.preventDefault();
           });
           row.append(download);
+          row.append(el("a",{href:source.url,target:"_blank",rel:"noopener noreferrer",
+            className:"btn btn--sm",textContent:"浏览器打开"}));
         } else {
           row.append(el("span", { className: "field__hint", textContent: "暂不支持该格式" }));
         }
