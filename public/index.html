@@ -18,7 +18,7 @@
         } catch (e) {}
       })();
     </script>
-    <link rel="stylesheet" href="styles/main.css?v=20261221a" />
+    <link rel="stylesheet" href="styles/main.css?v=20261225video" />
   </head>
   <body>
     <header class="topbar">
@@ -653,6 +653,25 @@
         </div>
 
         <div class="board-modal__body">
+          <section class="video-tool" id="developer-video-tool" hidden aria-labelledby="video-tool-title">
+            <details id="developer-video-details">
+              <summary id="video-tool-title">视频解析与下载</summary>
+              <form class="form-stack video-tool__form" id="developer-video-form">
+                <label class="field">
+                  <span class="field__label">网页或视频链接</span>
+                  <input class="input-control" id="developer-video-url" type="url" required maxlength="4096" placeholder="https://…" autocomplete="off" />
+                </label>
+                <label class="video-tool__confirm">
+                  <input type="checkbox" id="developer-video-authorized" required />
+                  我确认拥有此视频或已获下载授权
+                </label>
+                <button class="btn btn--primary" type="submit" id="developer-video-submit">解析视频</button>
+                <p class="field__hint">支持白名单中的网页视频标签及 MP4、WebM、MOV 等直链。HLS 仅识别，不合并分片。</p>
+                <p role="status" id="developer-video-status" class="field__hint" aria-live="polite"></p>
+              </form>
+              <div class="video-tool__results" id="developer-video-results"></div>
+            </details>
+          </section>
           <div class="user-update-banner" id="user-update-banner" hidden>
             <div class="user-update-banner__info">
               <strong id="user-update-banner-title">你有新的反馈进度更新</strong>
@@ -1063,6 +1082,7 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite" data-visible="false"></div>
 
-    <script type="module" src="app.js?v=20261221a"></script>
+    <script type="module" src="app.js?v=20261225video"></script>
   </body>
 </html>
+

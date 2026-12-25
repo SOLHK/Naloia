@@ -11,6 +11,8 @@ import {
 } from "./plugins.js";
 import { cleanupExpiredAttachments, handleAdminAuth, handleUserAuth, handleFeedbackApi } from "./feedback.js";
 
+import { handleVideoApi } from "./video.js";
+
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9._+-]+$/;
 const NUMERIC_ID_RE = /^[0-9]+$/;
 const API_CACHE_TTL_SECONDS = 240;
@@ -495,6 +497,10 @@ export default {
       return handleReleasesApi(request, env, ctx);
     }
 
+    if (url.pathname.startsWith("/api/admin/video/")) {
+      return handleVideoApi(request, env);
+    }
+
     if (url.pathname.startsWith("/api/admin/")) {
       return handleAdminAuth(request, env);
     }
@@ -528,3 +534,4 @@ export default {
     return new Response("Not Found", { status: 404 });
   }
 };
+

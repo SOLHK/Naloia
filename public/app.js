@@ -780,6 +780,19 @@ function buildCommandItems(query) {
   }
 
   const actions = [
+    ...(state.isAdmin ? [{
+      group: "开发者工具",
+      title: "视频解析与下载",
+      sub: "解析已授权的视频链接",
+      keywords: "video download 视频 解析 下载",
+      action: () => {
+        closeCommandPalette();
+        openFeedbackBoard();
+        const details = document.getElementById("developer-video-details");
+        details.open = true;
+        document.getElementById("developer-video-url").focus();
+      }
+    }] : []),
     {
       group: "反馈与需求",
       title: state.isAdmin ? "打开开发者反馈工作台" : "打开反馈与功能需求看板",
@@ -1211,6 +1224,7 @@ function updateUserAccountUI() {
 
 function updateAdminButtonUI() {
   const { isAdmin } = state;
+  updateVideoToolUI(isAdmin);
   document.getElementById("feedback-board-root").dataset.admin = String(isAdmin);
   const btn = document.getElementById("admin-auth-btn");
   btn.textContent = isAdmin ? "退出开发者" : "开发者登录";
@@ -2147,6 +2161,97 @@ async function markAllFeedbackSeen() {
   }
 }
 
+/* --- Developer-only video utility --- */
+let videoResolveController;
+function updateVideoToolUI(isAdmin) {
+  const panel = document.getElementById("developer-video-tool");
+  panel.hidden = !isAdmin;
+  if (!isAdmin) {
+    videoResolveController?.abort();
+    videoResolveController = null;
+    document.getElementById("developer-video-details").open = false;
+    document.getElementById("developer-video-form").reset();
+    document.getElementById("developer-video-results").replaceChildren();
+    document.getElementById("developer-video-status").textContent = "";
+    document.getElementById("developer-video-submit").disabled = false;
+  }
+}
+
+function initVideoTool() {
+  const form = document.getElementById("developer-video-form");
+  const results = document.getElementById("developer-video-results");
+  const status = document.getElementById("developer-video-status");
+  const button = document.getElementById("developer-video-submit");
+  const authorized = document.getElementById("developer-video-authorized");
+  form.addEventListener("input", () => {
+    videoResolveController?.abort();
+    videoResolveController = null;
+    button.disabled = false;
+    results.replaceChildren();
+    status.textContent = "";
+  });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!state.isAdmin || !authorized.checked) return;
+    videoResolveController?.abort();
+    const controller = new AbortController();
+    videoResolveController = controller;
+    button.disabled = true;
+    results.replaceChildren();
+    status.textContent = "正在解析…";
+    try {
+      const response = await fetch("/api/admin/video/resolve", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ url: document.getElementById("developer-video-url").value.trim(), authorized: true }),
+        signal: controller.signal
+      });
+      const data = await response.json();
+      if (videoResolveController !== controller || !state.isAdmin) return;
+      if (response.status === 401) {
+        state.isAdmin = false;
+        updateAdminButtonUI();
+        updateUserAccountUI();
+        showToast("开发者会话已过期，请重新登录");
+        return;
+      }
+      if (!response.ok) throw new Error(data.error || "解析失败");
+      const sources = Array.isArray(data.sources) ? data.sources : [];
+      status.textContent = sources.length ? `识别到 ${sources.length} 个视频来源` : "未识别到支持的视频；动态播放器或受限来源暂不支持。";
+      results.replaceChildren(...sources.map((source, index) => {
+        const row = el("div", { className: "video-tool__result" }, [
+          el("div", {}, [
+            el("strong", { textContent: `视频 ${index + 1} · ${source.format}` }),
+            el("p", { className: "field__hint", textContent: new URL(source.url).hostname })
+          ])
+        ]);
+        if (source.downloadable) {
+          const download = el("form", { method: "post", action: "/api/admin/video/download", target: "_blank" }, [
+            el("input", { type: "hidden", name: "url", value: source.url }),
+            el("input", { type: "hidden", name: "authorized", value: "true" }),
+            el("button", { type: "submit", className: "btn btn--sm", textContent: "下载视频" })
+          ]);
+          download.addEventListener("submit", event => {
+            if (!state.isAdmin || !authorized.checked) event.preventDefault();
+          });
+          row.append(download);
+        } else {
+          row.append(el("span", { className: "field__hint", textContent: "暂不支持分片合并" }));
+        }
+        return row;
+      }));
+    } catch (error) {
+      if (controller.signal.aborted || !state.isAdmin) return;
+      status.textContent = error.message || "解析失败，请重试";
+    } finally {
+      if (videoResolveController === controller) {
+        videoResolveController = null;
+        button.disabled = false;
+      }
+    }
+  });
+}
+
 /* --- Developer Login Dialog --- */
 function openAdminLogin() {
   state.previousFocusEl = document.activeElement;
@@ -2612,6 +2717,7 @@ initThemeToggle();
 initSegmentedControl();
 initDetailSheet();
 initCommandPalette();
+initVideoTool();
 initFeedbackModule();
 initRewardDialogs();
 
@@ -2621,3 +2727,4 @@ if (refreshBtn) {
 }
 
 syncReleases(false);
+

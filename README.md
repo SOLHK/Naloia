@@ -50,3 +50,10 @@ npm run deploy
 ```
 
 > 建议在 Cloudflare Workers 的 **设置 → 变量和机密** 中配置只读 `GITHUB_TOKEN`（Secret，具备 Public Repositories & Actions 只读权限），既可避免 GitHub 匿名 API 限流，也可启用 `test` 分支 Actions 产物直链下载。
+
+## 开发者视频工具
+
+登录现有开发者工作台，展开「视频解析与下载」（也可通过快捷搜索进入）。
+仅限有下载权利的视频，解析和下载接口每次均验证签名开发者会话，响应不缓存。
+在 Cloudflare Worker 的设置中配置变量 `VIDEO_ALLOWED_HOSTS`（逗号分隔的精确 HTTPS 域名，不允许通配符；网页域名与授权视频 CDN 域名均需列入）。未配置时不会访问第三方来源。
+支持直接视频 URL、HTML video/source、带视频文件扩展名的 Open Graph 视频元数据，以及 HLS 识别；MP4、WebM、MOV、M4V、OGV 可流式下载。暂不支持 HLS 分片合并、动态播放器、登录限制、DRM 或来源防护绕过。

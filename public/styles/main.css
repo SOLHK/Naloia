@@ -2398,3 +2398,41 @@ body:has(.site-dialog[open]) {
   min-height: 44px;
   font-size: 16px;
 }
+
+
+/* Developer video utility */
+.video-tool {
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-layer-1);
+  padding: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+.video-tool summary {
+  font-weight: var(--weight-semibold);
+  cursor: pointer;
+  color: var(--fg-primary);
+}
+.video-tool__form {
+  margin-top: var(--space-3);
+}
+.video-tool__confirm,
+.video-tool__result {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+.video-tool__confirm input { flex: 0 0 auto; }
+.video-tool__results { display: grid; gap: var(--space-2); }
+.video-tool__result {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--border-default);
+  padding-top: var(--space-2);
+}
+.video-tool__result > div { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  #developer-video-url { min-height: 44px; font-size: 16px; }
+  .video-tool button { min-height: 44px; }
+}
