@@ -1,11 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyAsset, isInstallableAsset, PLUGINS } from "../src/plugins.js";
+import { createHash } from "node:crypto";
+import { classifyAsset, isInstallableAsset, normalizeRelease, PLUGINS } from "../src/plugins.js";
 import {
   handleReleasesApi,
   handleDownloadProxy,
   handleArtifactDownloadProxy
 } from "../src/worker.js";
+
+const sha = body => createHash("sha256").update(body).digest("hex");
 
 test("isInstallableAsset filters checksum and metadata files", () => {
   assert.equal(isInstallableAsset("FanqieX-2.0.3.dylib"), true);
@@ -127,7 +130,9 @@ test("handleReleasesApi prioritizes test prereleases and exposes both latestTest
 });
 
 test("handleDownloadProxy enforces plugin allowlist and safe filenames", async () => {
-  const mockFetch = async () => new Response("binary-bytes", {
+  const mockFetch = async url => url.includes("/releases/tags/")
+    ? Response.json({ assets: [{ name: "Honggo-1.7.1.dylib", digest: "sha256:" + sha("binary-bytes") }] })
+    : new Response("binary-bytes", {
     status: 200,
     headers: { "content-type": "application/octet-stream", "content-length": "12" }
   });
@@ -159,7 +164,9 @@ test("handleDownloadProxy enforces plugin allowlist and safe filenames", async (
 });
 
 test("handleArtifactDownloadProxy validates allowlist and token", async () => {
-  const mockFetch = async () => new Response("zip-bytes", {
+  const mockFetch = async url => url.endsWith("/998877")
+    ? Response.json({ digest: "sha256:" + sha("zip-bytes") })
+    : new Response("zip-bytes", {
     status: 200,
     headers: { "content-type": "application/zip", "content-length": "9" }
   });
@@ -188,4 +195,85 @@ test("handleArtifactDownloadProxy validates allowlist and token", async () => {
   );
   assert.equal(ok.status, 200);
   assert.equal(ok.headers.get("content-disposition"), 'attachment; filename="WeChatStyle-1.8.0-dylib.zip"');
+});
+
+test("release link pins the GitHub bytes, not just a reusable tag and filename", async () => {
+  const name = "FanqieX-2.1.6-arm64.dylib";
+  const body = Uint8Array.of(207, 250, 237, 254, 0, 4, 201, 255);
+  const asset = normalizeRelease(PLUGINS[0], {
+    tag_name: "v2.1.6-test", assets: [{ name, digest: "sha256:" + sha(body) }]
+  }).assets[0];
+  assert.equal(asset.sha256, sha(body));
+  assert.equal(asset.proxyUrl, "/download/fanqiex/v2.1.6-test/" + sha(body) + "/" + name);
+  const url = "https://naloia.example" + asset.proxyUrl;
+  const bad = [
+    new Response(body.slice(0, 6)),
+    new Response(new Uint8Array(body.length)),
+    new Response("<html>error</html>"),
+    new Response(body, { status: 206 }),
+    new Response(body, { headers: { "content-range": "bytes 0-7/9" } })
+  ];
+  for (const result of bad) {
+    const res = await handleDownloadProxy(new Request(url), {}, null, async () => result);
+    assert.equal(res.status, 502);
+    assert.equal(res.headers.get("content-disposition"), null);
+  }
+  const redirect = async (to, options) => {
+    if (to.startsWith("https://github.com/")) {
+      assert.equal(options.redirect, "manual");
+      return Response.redirect("https://cdn.example/file");
+    }
+    assert.equal(options.headers.authorization, undefined);
+    return new Response(body);
+  };
+  const res = await handleDownloadProxy(new Request(url), { GITHUB_TOKEN: "test" }, null, redirect);
+  assert.deepEqual(new Uint8Array(await res.arrayBuffer()), body);
+  assert.equal(res.headers.get("x-naloia-sha256"), sha(body));
+});
+
+test("range-first download caches only full bytes, supports resumes and HEAD", async t => {
+  const body = "0123456789";
+  const files = new Map();
+  const old = globalThis.caches;
+  globalThis.caches = { default: {
+    match: async key => files.get(key.url)?.clone(),
+    put: async (key, response) => { files.set(key.url, response); }
+  } };
+  t.after(() => { if (old) globalThis.caches = old; else delete globalThis.caches; });
+  const ctx = { waitUntil() {} };
+  let loads = 0;
+  const origin = async () => { loads++; return new Response(body); };
+  const url = "https://naloia.example/download/dye/v1/" + sha(body) + "/Dye_arm64.dylib";
+  const get = (headers = {}, method = "GET") =>
+    handleDownloadProxy(new Request(url, { headers, method }), {}, ctx, origin);
+  const first = await get({ range: "bytes=0-2" });
+  assert.equal(first.status, 206);
+  assert.equal(first.headers.get("content-range"), "bytes 0-2/10");
+  assert.equal(first.headers.get("content-length"), "3");
+  const last = await get({ range: "bytes=3-", "if-range": first.headers.get("etag") });
+  assert.equal(last.headers.get("x-naloia-cache"), "HIT");
+  assert.equal((await first.text()) + (await last.text()), body);
+  assert.equal(await (await get({ range: "bytes=-2" })).text(), "89");
+  assert.equal(await (await get({ range: "bytes=1-2", "if-range": '"old"' })).text(), body);
+  const invalid = await get({ range: "bytes=10-" });
+  assert.equal(invalid.status, 416);
+  assert.equal(invalid.headers.get("content-range"), "bytes */10");
+  const head = await get({}, "HEAD");
+  assert.equal(head.headers.get("content-length"), "10");
+  assert.equal(await head.text(), "");
+  assert.equal(await (await get()).text(), body);
+  assert.equal(loads, 1);
+  const replaced = url.replace(sha(body), sha("replacement"));
+  const next = await handleDownloadProxy(new Request(replaced), {}, ctx, async () => new Response("replacement"));
+  assert.equal(await next.text(), "replacement");
+});
+
+test("a failed release sync cannot offer obsolete built-in binaries", async () => {
+  const res = await handleReleasesApi(new Request("https://naloia.example/api/releases"), {}, null,
+    async () => new Response(null, { status: 503 }));
+  for (const p of (await res.json()).plugins) {
+    assert.equal(p.latestTest, null);
+    assert.equal(p.latestStable, null);
+    assert.equal(p.releases.length, 0);
+  }
 });

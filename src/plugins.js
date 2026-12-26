@@ -16,28 +16,10 @@ export const PLUGINS = [
     repo: "SOLHK/FanqieX",
     testBranch: "test",
     hostApp: "番茄小说",
-    hostCompat: "适配 7.4.3 – 7.4.7",
+    hostCompat: "适配至 7.5.1",
     accent: "fanqiex",
     summary: "广告过滤、书架净化与原生液态玻璃界面，内置 240Hz 动态底栏与听书二级弹窗玻璃化。",
-    highlights: ["广告与红点净化", "240Hz 动态底栏", "听书弹窗液态玻璃"],
-    fallbackReleases: [
-      {
-        tag: "v2.0.3",
-        name: "FanqieX 2.0.3",
-        publishedAt: "2026-12-06T15:11:10Z",
-        prerelease: false,
-        channel: "stable",
-        htmlUrl: "https://github.com/SOLHK/FanqieX/releases/tag/v2.0.3",
-        body: "修复短剧进度条上下间距与留白问题，新增「显示短剧进度条小白点」开关；将互动按钮、顶部按钮与底栏尺寸统一为 0%–200% 百分比调节；整合番茄小说 7.4.7 深度适配与听书四项二级弹窗液态玻璃化。",
-        assets: [
-          { name: "FanqieX-2.0.3.dylib", size: 2022624 },
-          { name: "FanqieX-2.0.3-rootless.deb", size: 943082 },
-          { name: "FanqieX-2.0.3-rootful.deb", size: 943010 },
-          { name: "FanqieX-2.0.3.framework.zip", size: 986389 },
-          { name: "FanqieX-2.0.3.zip", size: 950889 }
-        ]
-      }
-    ]
+    highlights: ["广告与红点净化", "240Hz 动态底栏", "听书弹窗液态玻璃"]
   },
   {
     id: "honggo",
@@ -49,33 +31,7 @@ export const PLUGINS = [
     hostCompat: "iOS 15.0.1+ / arm64",
     accent: "honggo",
     summary: "去广告与原生液态玻璃界面增强，支持悬浮底栏、动作图标、字体导入与外观预设。",
-    highlights: ["原生液态玻璃", "悬浮底栏与字体定制", "iPad 横屏与画中画"],
-    fallbackReleases: [
-      {
-        tag: "v1.7.1-test",
-        name: "Honggo 1.7.1 测试版 · iOS 27.2",
-        publishedAt: "2026-12-13T05:45:52Z",
-        prerelease: true,
-        channel: "test",
-        htmlUrl: "https://github.com/SOLHK/Honggo/releases/tag/v1.7.1-test",
-        body: "基于 test 分支自动构建的 1.7.1 测试版，针对 iOS 27.2 持续优化液态玻璃渲染、外观定制与播放页交互。",
-        assets: [
-          { name: "Honggo-1.7.1.dylib", size: 2110000 }
-        ]
-      },
-      {
-        tag: "v1.6.2",
-        name: "Honggo 1.6.2",
-        publishedAt: "2026-12-07T17:28:07Z",
-        prerelease: false,
-        channel: "stable",
-        htmlUrl: "https://github.com/SOLHK/Honggo/releases/tag/v1.6.2",
-        body: "保留横屏左滑进入全集与频道切换协调、iPad 横屏视频居中与进出全集过渡修正、画中画与后台场景隔离，以及评论排版、玻璃与广告适配。",
-        assets: [
-          { name: "Honggo-1.6.2.dylib", size: 2095000 }
-        ]
-      }
-    ]
+    highlights: ["原生液态玻璃", "悬浮底栏与字体定制", "iPad 横屏与画中画"]
   },
   {
     id: "dye",
@@ -87,37 +43,7 @@ export const PLUGINS = [
     hostCompat: "arm64 / arm64e · 41.2.0+",
     accent: "dye",
     summary: "TikTok / Siri AI 动态液态底栏、智能纯净模式、智能内容过滤与播放倍速控制。",
-    highlights: ["120Hz 动态液态底栏", "智能纯净与内容过滤", "倍速记忆与信息复制"],
-    fallbackReleases: [
-      {
-        tag: "Dye_2.5.5",
-        name: "Dye 2.5.5",
-        publishedAt: "2026-12-13T05:23:03Z",
-        prerelease: true,
-        channel: "test",
-        htmlUrl: "https://github.com/SOLHK/DYe/releases/tag/Dye_2.5.5",
-        body: "来自 test 分支的最新测试版构建，提供 arm64 与 arm64e 双架构独立 dylib。",
-        assets: [
-          { name: "Dye_arm64.dylib", size: 7180000 },
-          { name: "Dye_arm64e.dylib", size: 7210000 }
-        ]
-      },
-      {
-        tag: "Dye_2.0.3",
-        name: "Dye 2.0.3",
-        publishedAt: "2026-12-04T14:46:26Z",
-        prerelease: false,
-        channel: "stable",
-        htmlUrl: "https://github.com/SOLHK/DYe/releases/tag/Dye_2.0.3",
-        body: "正式版整合包：包含 TikTok / Siri AI 动态 Dock、智能纯净模式 v2、智能内容过滤与完整越狱安装包。",
-        assets: [
-          { name: "Dye.dylib", size: 7155888 },
-          { name: "Dye_2.0.3_arm64-rootless.deb", size: 1747376 },
-          { name: "Dye_2.0.3_arm64e-roothide.deb", size: 1750458 },
-          { name: "Dye_2.0.3_arm-rootful.deb", size: 1749172 }
-        ]
-      }
-    ]
+    highlights: ["120Hz 动态液态底栏", "智能纯净与内容过滤", "倍速记忆与信息复制"]
   },
   {
     id: "wechatstyle",
@@ -129,31 +55,7 @@ export const PLUGINS = [
     hostCompat: "基线 8.0.81 · iOS 26+",
     accent: "wechat",
     summary: "iOS 微信液态玻璃与手势增强，支持内容区全局滑动返回、强制 120Hz 与界面布局精修。",
-    highlights: ["iOS 26 原生液态玻璃", "内容区全局滑动返回", "强制 120Hz 与相册净化"],
-    fallbackReleases: [
-      {
-        tag: "v1.7.8",
-        name: "WeChatStyle 1.7.8",
-        publishedAt: "2026-12-12T07:52:07Z",
-        prerelease: false,
-        channel: "stable",
-        htmlUrl: "https://github.com/SOLHK/WeChatStyle/releases/tag/v1.7.8",
-        body: "修复「已登录设备」页面导航栏下方的异常横线，优化支付网页、首页搜索布局与回到前台时公众号预加载，提供 arm64 / arm64e 双架构独立 dylib。",
-        assets: [
-          { name: "WeChatStyle-1.7.8.dylib", size: 961520 }
-        ]
-      }
-    ],
-    fallbackTestBuild: {
-      name: "WeChatStyle 1.8.0 (test)",
-      tag: "test-1.8.0",
-      publishedAt: "2026-12-13T05:11:46Z",
-      runUrl: "https://github.com/SOLHK/WeChatStyle/actions?query=branch%3Atest",
-      branchUrl: "https://github.com/SOLHK/WeChatStyle/tree/test",
-      artifactName: "WeChatStyle-1.8.0-dylib.zip",
-      size: 505872,
-      proxyAvailable: false
-    }
+    highlights: ["iOS 26 原生液态玻璃", "内容区全局滑动返回", "强制 120Hz 与相册净化"]
   }
 ];
 
@@ -184,7 +86,7 @@ export function classifyAsset(name) {
   const lower = String(name || "").toLowerCase();
   if (lower.endsWith(".dylib")) {
     if (lower.includes("arm64e")) {
-      return { kind: "dylib-arm64e", label: "注入版 · arm64e", env: "arm64e / 隐根架构", priority: 2 };
+      return { kind: "dylib-arm64e", label: "注入版 · arm64e", env: "隐根专用，自签请选择 arm64", priority: 2 };
     }
     if (lower.includes("arm64")) {
       return { kind: "dylib-arm64", label: "注入版 · arm64", env: "巨魔 / 自签 / 无根", priority: 1 };
@@ -212,12 +114,18 @@ export function classifyAsset(name) {
   return { kind: "other", label: "安装包", env: "通用", priority: 9 };
 }
 
-export function buildDownloadPath(pluginId, tag, filename) {
-  return `/download/${encodeURIComponent(pluginId)}/${encodeURIComponent(tag)}/${encodeURIComponent(filename)}`;
+export function assetSHA256(digest) {
+  return /^sha256:([a-f0-9]{64})$/i.exec(digest || "")?.[1].toLowerCase() || "";
 }
 
-export function buildArtifactDownloadPath(pluginId, artifactId, filename) {
-  return `/download-artifact/${encodeURIComponent(pluginId)}/${encodeURIComponent(String(artifactId))}/${encodeURIComponent(filename)}`;
+export function buildDownloadPath(pluginId, tag, filename, digest) {
+  const hash = /\.dylib$/i.test(filename) ? assetSHA256(digest) : "";
+  return `/download/${encodeURIComponent(pluginId)}/${encodeURIComponent(tag)}/${hash ? hash + "/" : ""}${encodeURIComponent(filename)}`;
+}
+
+export function buildArtifactDownloadPath(pluginId, artifactId, filename, digest) {
+  const hash = assetSHA256(digest);
+  return `/download-artifact/${encodeURIComponent(pluginId)}/${encodeURIComponent(String(artifactId))}/${hash ? hash + "/" : ""}${encodeURIComponent(filename)}`;
 }
 
 export function normalizeAssets(plugin, tag, rawAssets) {
@@ -232,7 +140,8 @@ export function normalizeAssets(plugin, tag, rawAssets) {
         label: meta.label,
         env: meta.env,
         priority: meta.priority,
-        proxyUrl: buildDownloadPath(plugin.id, tag, a.name),
+        sha256: assetSHA256(a.digest),
+        proxyUrl: buildDownloadPath(plugin.id, tag, a.name, a.digest),
         githubUrl: a.browser_download_url || `https://github.com/${plugin.repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(a.name)}`
       };
     })
@@ -281,9 +190,7 @@ export function buildPluginLinks(plugin) {
 }
 
 export function buildFallbackPluginData(plugin) {
-  const rawReleases = plugin.fallbackReleases || [];
-  const normalized = rawReleases.map((r) => normalizeRelease(plugin, r));
-  const { sorted, latestTest, latestStable } = selectChannelReleases(normalized);
+  // A bundled historical build must never stand in for a live download.
   const links = buildPluginLinks(plugin);
 
   return {
@@ -299,10 +206,10 @@ export function buildFallbackPluginData(plugin) {
     summary: plugin.summary,
     highlights: plugin.highlights,
     source: "fallback",
-    latest: latestTest,
-    latestTest,
-    latestStable,
-    testBuild: plugin.fallbackTestBuild || null,
-    releases: sorted
+    latest: null,
+    latestTest: null,
+    latestStable: null,
+    testBuild: null,
+    releases: []
   };
 }

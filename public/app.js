@@ -319,7 +319,7 @@ function renderPluginCard(plugin) {
 
   const versionChip = el("span", {
     className: isTest ? "version-chip version-chip--test" : "version-chip version-chip--stable",
-    textContent: release ? release.tag : "-"
+    textContent: release ? release.tag : "暂未同步"
   });
 
   const head = el("div", { className: "plugin-card__head" }, [
@@ -394,10 +394,10 @@ function renderPluginCard(plugin) {
   } else {
     primaryBtn = el("a", {
       className: "btn btn--primary",
-      href: plugin.testBranchUrl,
+      href: plugin.releasesUrl,
       target: "_blank",
       rel: "noopener noreferrer",
-      textContent: "前往 test 分支"
+      textContent: "查看 GitHub 发布页"
     });
   }
 
@@ -408,7 +408,7 @@ function renderPluginCard(plugin) {
     onClick: () => openDetailSheet(plugin.id)
   });
 
-  const actions = el("div", { className: "plugin-card__actions" }, [primaryBtn, sheetBtn]);
+  const actions = el("div", { className: "plugin-card__actions" }, [primaryBtn, release ? sheetBtn : null]);
 
   const panel = el("div", { className: "frame__panel" }, [
     head,
@@ -552,6 +552,12 @@ function renderDetailSheet() {
   if (titleEl) titleEl.textContent = plugin.name;
   if (subtitleEl) subtitleEl.textContent = `${plugin.hostApp} · ${plugin.hostCompat}`;
 
+  if (!release) {
+    if (bodyEl) bodyEl.replaceChildren(el("a", { className: "btn btn--primary", href: plugin.releasesUrl, textContent: "查看 GitHub 发布页" }));
+    if (footerEl) footerEl.replaceChildren();
+    return;
+  }
+
   // Version switcher section
   const select = el(
     "select",
@@ -614,7 +620,10 @@ function renderDetailSheet() {
           el("span", {
             className: "asset-row__meta",
             textContent: `${asset.env}${asset.size ? ` · ${formatBytes(asset.size)}` : ""}`
-          })
+          }),
+          release.sourceType === "release" && asset.kind.startsWith("dylib")
+            ? el("a", { className: "inline-link", href: asset.githubUrl, textContent: "下载 GitHub 原件" })
+            : null
         ]),
         el("div", { className: "asset-row__actions" }, [
           copyBtn,
@@ -1100,7 +1109,7 @@ async function syncReleases(forceRefresh = false) {
       syncPill.replaceChildren(
         el("strong", { textContent: "Test 通道优先" }),
         el("span", {
-          textContent: liveCount > 0 ? `已实时同步 ${liveCount}/${data.plugins.length} 仓库 (${syncDate})` : "当前展示内置最新快照"
+          textContent: liveCount > 0 ? `已实时同步 ${liveCount}/${data.plugins.length} 仓库 (${syncDate})` : "暂时无法同步，请查看 GitHub 发布页"
         })
       );
     }
@@ -1109,16 +1118,18 @@ async function syncReleases(forceRefresh = false) {
       footerMeta.textContent =
         liveCount > 0
           ? `已从 GitHub 同步 ${liveCount}/${data.plugins.length} 个仓库的最新 test 与 Releases · ${syncDate}`
-          : "当前使用内置快照，所有直链下载仍由 Cloudflare Workers 中转代理";
+          : "版本信息暂时不可用，请稍后刷新或前往 GitHub 发布页。";
     }
 
     if (forceRefresh) {
       showToast("已刷新最新版本信息");
     }
   } catch {
-    if (forceRefresh) {
-      showToast("刷新失败，已保留当前快照");
+    if (!state.plugins.length) {
+      if (syncPill) syncPill.textContent = "同步失败，请前往 GitHub 发布页";
+      document.querySelectorAll(".plugin-card__ver-col .version-chip").forEach(chip => { chip.textContent = "暂未同步"; });
     }
+    if (forceRefresh) showToast("刷新失败，请稍后再试");
   } finally {
     if (refreshBtn) {
       refreshBtn.disabled = false;
