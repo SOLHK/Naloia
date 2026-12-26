@@ -132,9 +132,69 @@ export async function readBytes(response, max) {
       parts.push(value);
     }
   } finally { try { await reader.cancel(); } catch {} }
+  if (parts.length === 1) return parts[0];
   const bytes = new Uint8Array(size);
   let offset = 0;
   for (const part of parts) { bytes.set(part,offset); offset += part.length; }
   return bytes;
 }
 
+
+// Bounded parallel work with ordered results; abort sibling requests on failure.
+export async function mapConcurrent(items, limit, signal, task) {
+  if (signal?.aborted) throw signal.reason;
+  const controller = new AbortController();
+  const abort = () => controller.abort(signal.reason);
+  signal?.addEventListener("abort", abort, {once:true});
+  const results = new Array(items.length);
+  let next = 0;
+  async function worker() {
+    while (!controller.signal.aborted) {
+      const index = next++;
+      if (index >= items.length) return;
+      results[index] = await task(items[index], index, controller.signal);
+    }
+    throw controller.signal.reason;
+  }
+  try {
+    await Promise.all(Array.from({length:Math.min(limit,items.length)},worker));
+    if (controller.signal.aborted) throw controller.signal.reason;
+    return results;
+  } catch (error) {
+    controller.abort(error);
+    throw error;
+  } finally {
+    signal?.removeEventListener("abort", abort);
+  }
+}
+
+export function transientHttp(status) {
+  return [408,425,429,500,502,503,504].includes(status);
+}
+
+// Retry only transient network / server failures, with a short abortable backoff.
+export async function retryTransient(task, signal, shouldRetry = error =>
+  error?.retryable === true || error?.name === "TimeoutError" || error instanceof TypeError) {
+  for (let attempt = 0; ; attempt++) {
+    if (signal?.aborted) throw signal.reason;
+    try { return await task(); }
+    catch (error) {
+      if (signal?.aborted) throw signal.reason;
+      if (attempt >= 1 || !shouldRetry(error)) throw error;
+      await new Promise((resolve,reject) => {
+        const cleanup = () => signal?.removeEventListener("abort",abort);
+        const timer = setTimeout(() => {cleanup();resolve();},300);
+        const abort = () => {clearTimeout(timer);cleanup();reject(signal.reason);};
+        signal?.addEventListener("abort",abort,{once:true});
+      });
+    }
+  }
+}
+
+export function validTs(bytes) {
+  if (bytes.length < 188 || bytes.length % 188 !== 0 ||
+      [0,188,376].some(i => i < bytes.length && bytes[i] !== 0x47)) {
+    throw new VideoError("来源返回的分片不是有效 MPEG-TS",415);
+  }
+  return bytes;
+}

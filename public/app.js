@@ -2,8 +2,8 @@ import {
   ATTACHMENT_RETENTION_DAYS, ATTACHMENT_RETENTION_MS, ATTACHMENTS_EXPIRED_MESSAGE, FEEDBACK_STATUS_LABELS
 } from "./feedback-status.js";
 import { initRewardDialogs, showFeedbackSuccess } from "./reward.js";
-import { normalizeVideoInput, mediaExtension, readBytes } from "./video-helpers.js?v=20261225router";
-import { resolveBrowserHls, downloadBrowserHls, MAX_BROWSER_BYTES } from "./video-native.js?v=20261225router";
+import { normalizeVideoInput, mediaExtension, readBytes } from "./video-helpers.js?v=20261226speed";
+import { resolveBrowserHls, downloadBrowserHls, downloadWorkerBatches } from "./video-native.js?v=20261226speed";
 
 const state = {
   plugins: [],
@@ -2197,8 +2197,8 @@ async function ensureVideoAdmin(signal) {
     showToast("开发者会话已过期，请重新登录");
     throw new Error("请重新登录开发者");
   }
-  if (!response.ok || !data.isAdmin || data.version !== "20261225.4") {
-    throw new Error("视频工具前后端版本未同步，请稍后刷新官网（需要 20261225.4）");
+  if (!response.ok || !data.isAdmin || data.version !== "20261226.1") {
+    throw new Error("视频工具前后端版本未同步，请稍后刷新官网（需要 20261226.1）");
   }
 }
 
@@ -2213,9 +2213,16 @@ async function videoPost(endpoint, body, signal) {
   }
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
-    throw new Error(data.error || `请求失败（HTTP ${response.status}）`);
+    const error = new Error(data.error || `请求失败（HTTP ${response.status}）`);
+    error.retryable = data.retryable === true || [408,429,500,503,504].includes(response.status);
+    throw error;
   }
   return response;
+}
+
+function formatVideoProgress(label,count,total,bytes,startedAt) {
+  const seconds = Math.max((performance.now()-startedAt)/1000,0.1);
+  return `${label} ${Math.floor(count/total*100)}% · ${count}/${total} 分片 · ${formatBytes(bytes) || "0 KB"} · ${formatBytes(bytes/seconds) || "0 KB"}/s`;
 }
 
 async function downloadWorkerHls(source, signal, status) {
@@ -2226,24 +2233,11 @@ async function downloadWorkerHls(source, signal, status) {
     plan = data.sources?.find(item => item.format === "HLS" && item.segmentCount);
     if (!plan) throw new Error("未识别到支持的 M3U8 清单");
   }
-  if (!Number.isInteger(plan.batchSize) || plan.batchSize <= 0 || !Number.isInteger(plan.segmentCount)) throw new Error("清单格式错误");
-  const parts = [];
-  let bytes = 0;
-  for (let start = 0; start < plan.segmentCount; start += plan.batchSize) {
-    status.textContent = `服务器下载分片 ${start}/${plan.segmentCount} · ${formatBytes(bytes) || "0 KB"}`;
-    const response = await videoPost("/api/admin/video/hls-chunk", {url:plan.url,start,fingerprint:plan.fingerprint}, signal);
-    const reader = response.body.getReader();
-    try {
-      while (true) {
-        const {done,value} = await reader.read();
-        if (done) break;
-        bytes += value.byteLength;
-        if (bytes > MAX_BROWSER_BYTES) throw new Error("视频超过网页合并的 256 MB 限制");
-        parts.push(value);
-      }
-    } finally { try { await reader.cancel(); } catch {} }
-  }
-  return {blob:new Blob(parts,{type:"video/mp2t"}),bytes,segmentCount:plan.segmentCount};
+  const startedAt = performance.now();
+  return downloadWorkerBatches(plan,signal,(count,total,bytes) => {
+    status.textContent = formatVideoProgress("服务器并行下载",count,total,bytes,startedAt);
+  },(start,activeSignal) => videoPost("/api/admin/video/hls-chunk",
+      {url:plan.url,start,fingerprint:plan.fingerprint},activeSignal));
 }
 
 async function downloadHls(source, button, status) {
@@ -2254,10 +2248,10 @@ async function downloadHls(source, button, status) {
   const signal = controller.signal;
   const direct = async () => {
     const plan = source.localPlan || await resolveBrowserHls(source.url,signal);
+    const startedAt = performance.now();
     return downloadBrowserHls(plan,signal,(count,total,bytes) => {
-      status.textContent = `下载分片 ${count}/${total} · ${formatBytes(bytes) || "0 KB"}`;
+      status.textContent = formatVideoProgress("并行下载",count,total,bytes,startedAt);
     }, fetch, async (segment, signal) => {
-      status.textContent = "浏览器读取分片失败，尝试服务器中转该分片…";
       const key = segment.key ? {
         url:segment.key.url,iv:[...segment.key.iv].map(x=>x.toString(16).padStart(2,"0")).join("")
       } : null;
@@ -2272,7 +2266,7 @@ async function downloadHls(source, button, status) {
     try {
       result = source.localPlan ? await direct() : await downloadWorkerHls(source,signal,status);
     } catch (firstError) {
-      if (signal.aborted || !state.isAdmin || /256 MB/.test(firstError.message)) throw firstError;
+      if (signal.aborted || !state.isAdmin || firstError.status === 413 || /256 MB/.test(firstError.message)) throw firstError;
       status.textContent = source.localPlan ? "浏览器直连失败，尝试服务器下载…" : "服务器下载失败，尝试浏览器直连…";
       try {
         result = source.localPlan ? await downloadWorkerHls(source,signal,status) : await direct();

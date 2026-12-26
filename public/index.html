@@ -18,7 +18,7 @@
         } catch (e) {}
       })();
     </script>
-    <link rel="stylesheet" href="styles/main.css?v=20261225router" />
+    <link rel="stylesheet" href="styles/main.css?v=20261226speed" />
   </head>
   <body>
     <header class="topbar">
@@ -662,8 +662,8 @@
                   <input class="input-control" id="developer-video-url" type="text" required maxlength="8192" placeholder="粘贴视频链接或抖音分享文案" autocomplete="off" />
                 </label>
                 <button class="btn btn--primary" type="submit" id="developer-video-submit">解析视频</button>
-                <p class="field__hint">支持视频直链、网页及分享文案。M3U8 优先尝试浏览器直连，合并为 TS 文件。</p>
-                <p class="field__hint">解析器版本：20261225.4</p>
+                <p class="field__hint">支持视频直链、网页及分享文案。M3U8 自动并行下载，合并为 TS 文件。</p>
+                <p class="field__hint">解析器版本：20261226.1</p>
                 <p role="status" id="developer-video-status" class="field__hint" aria-live="polite"></p>
               </form>
               <div class="video-tool__results" id="developer-video-results"></div>
@@ -1079,7 +1079,7 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite" data-visible="false"></div>
 
-    <script type="module" src="app.js?v=20261225router"></script>
+    <script type="module" src="app.js?v=20261226speed"></script>
   </body>
 </html>
 

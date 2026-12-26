@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import worker from "../src/worker.js";
 import { extractVideoSources, handleVideoApi } from "../src/video.js";
 import { normalizeVideoInput } from "../public/video-helpers.js";
-import { resolveBrowserHls, downloadBrowserHls } from "../public/video-native.js";
+import { resolveBrowserHls, downloadBrowserHls, downloadWorkerBatches, BROWSER_CONCURRENCY } from "../public/video-native.js";
 
 const env = { ADMIN_PASSWORD: "test-password" };
 const origin = "https://naloia.example";
@@ -321,7 +321,7 @@ test("video build endpoint requires developer session and exposes synchronized b
   const cookie=await login();
   const response=await worker.fetch(new Request(path,{headers:{cookie}}),env);
   assert.equal(response.status,200);
-  assert.deepEqual(await response.json(),{isAdmin:true,version:"20261225.4"});
+  assert.deepEqual(await response.json(),{isAdmin:true,version:"20261226.1"});
   assert.equal(response.headers.get("cache-control"),"private, no-store");
 });
 
@@ -341,4 +341,107 @@ test("Douyin retries alternate public desktop/share representation of same work"
   assert.equal(response.status,200);
   assert.deepEqual(seen,[mobile,desktop]);
   assert.deepEqual((await response.json()).sources,[{url,format:"MP4",downloadable:true}]);
+});
+
+const pause = ms => new Promise(resolve=>setTimeout(resolve,ms));
+const tsPacket = i => {const bytes=new Uint8Array(188).fill(i);bytes[0]=0x47;return bytes;};
+const syntheticPlan = n => ({segments:Array.from({length:n},(_,i)=>({url:`https://media.example.org/${i}.ts`,key:null}))});
+
+test("browser HLS uses six concurrent downloads and emits original playlist order",async()=>{
+  const n=15, plan=syntheticPlan(n);
+  let active=0, peak=0;
+  const progress=[];
+  const result=await downloadBrowserHls(plan,new AbortController().signal,(count,total,bytes)=>progress.push([count,total,bytes]),
+    async url=>{
+      const i=Number(new URL(url).pathname.match(/\d+/)[0]);
+      peak=Math.max(peak,++active);
+      await pause((6-i%6)*5);
+      active--;
+      return new Response(tsPacket(i));
+    });
+  assert.equal(peak,BROWSER_CONCURRENCY);
+  assert.deepEqual(new Uint8Array(await result.blob.arrayBuffer()),new Uint8Array(Array.from({length:n},(_,i)=>[...tsPacket(i)]).flat()));
+  assert.deepEqual(progress.at(-1),[n,n,n*188]);
+  assert.deepEqual(progress.map(p=>p[0]),Array.from({length:n},(_,i)=>i+1));
+});
+
+test("browser parallel AES-128 shares key request and retries transient segment failures once",async()=>{
+  const plan=syntheticPlan(8), keyUrl="https://key.example.org/a";
+  const rawKey=new Uint8Array(16).fill(2), iv=new Uint8Array(16);
+  const key=await crypto.subtle.importKey("raw",rawKey,"AES-CBC",false,["encrypt"]);
+  const encrypted=await Promise.all(plan.segments.map((s,i)=>crypto.subtle.encrypt({name:"AES-CBC",iv},key,tsPacket(i))));
+  plan.segments.forEach(s=>s.key={url:keyUrl,iv});
+  let keyCalls=0, failingCalls=0;
+  const result=await downloadBrowserHls(plan,undefined,()=>{},async url=>{
+    if(url===keyUrl){keyCalls++;await pause(15);return new Response(rawKey);}
+    const i=Number(new URL(url).pathname.match(/\d+/)[0]);
+    if(i===1 && ++failingCalls===1)return new Response(null,{status:503});
+    return new Response(encrypted[i]);
+  });
+  assert.equal(keyCalls,1);
+  assert.equal(failingCalls,2);
+  assert.equal(result.bytes,8*188);
+  assert.deepEqual(new Uint8Array(await result.blob.arrayBuffer()),new Uint8Array(Array.from({length:8},(_,i)=>[...tsPacket(i)]).flat()));
+});
+
+test("cancelling parallel browser HLS stops queued downloads and aborts in-flight fetches",async()=>{
+  const controller=new AbortController();
+  let calls=0, aborted=0;
+  const progress=[];
+  const promise=downloadBrowserHls(syntheticPlan(30),controller.signal,(...args)=>progress.push(args),async(url,{signal})=>{
+    calls++;
+    return new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>resolve(new Response(tsPacket(1))),100);
+      signal.addEventListener("abort",()=>{clearTimeout(timer);aborted++;reject(signal.reason);},{once:true});
+    });
+  });
+  controller.abort();
+  await assert.rejects(promise,{name:"AbortError"});
+  assert.equal(calls,6);assert.equal(aborted,6);assert.equal(progress.length,0);
+});
+
+test("server HLS batch fetches up to 3 origin segments in parallel and streams them in order",async()=>{
+  const cookie=await login(), url="https://media.example.org/test.m3u8";
+  const manifest="#EXTM3U\n"+Array.from({length:6},(_,i)=>`#EXTINF:1,\n${i}.ts`).join("\n")+"\n#EXT-X-ENDLIST";
+  let active=0, peak=0, calls=0;
+  const mock=async source=>{
+    if(source===url)return new Response(manifest);
+    const i=Number(new URL(source).pathname.match(/\d+/)[0]);
+    calls++;peak=Math.max(peak,++active);
+    await pause((3-i%3)*8);active--;
+    return new Response(tsPacket(i));
+  };
+  const [{fingerprint}]=(await (await handleVideoApi(req("resolve",url,cookie),env,mock)).json()).sources;
+  const batch=await handleVideoApi(req("hls-chunk",url,cookie,{body:{start:0,fingerprint}}),env,mock);
+  assert.equal(batch.status,200);
+  assert.deepEqual(new Uint8Array(await batch.arrayBuffer()),new Uint8Array(Array.from({length:6},(_,i)=>[...tsPacket(i)]).flat()));
+  assert.equal(peak,3);assert.equal(calls,6);
+});
+
+test("browser worker-batch mode downloads two batches concurrently, retries failed partial stream, preserves order",async()=>{
+  const plan={segmentCount:13,batchSize:6};
+  let active=0,peak=0,attempts=0;
+  const result=await downloadWorkerBatches(plan,undefined,()=>{},async start=>{
+    peak=Math.max(peak,++active);
+    await pause(start===0?30:5);active--;
+    if(start===0 && ++attempts===1){
+      let first=true;
+      return new Response(new ReadableStream({pull(controller){
+        if(first){controller.enqueue(tsPacket(0));first=false;}
+        else controller.error(new TypeError("network disconnected"));
+      }}));
+    }
+    const data=new Uint8Array(Array.from({length:Math.min(6,13-start)},(_,i)=>[...tsPacket(start+i)]).flat());
+    return new Response(data);
+  });
+  assert.equal(peak,2);assert.equal(attempts,2);assert.equal(result.bytes,13*188);
+  assert.deepEqual(new Uint8Array(await result.blob.arrayBuffer()),new Uint8Array(Array.from({length:13},(_,i)=>[...tsPacket(i)]).flat()));
+});
+
+test("permanent browser origin error goes directly to authenticated fallback without repeating",async()=>{
+  let direct=0,fallback=0;
+  const result=await downloadBrowserHls(syntheticPlan(1),undefined,()=>{},async()=>{
+    direct++;return new Response(null,{status:403});
+  },async()=>{fallback++;return tsPacket(0);});
+  assert.equal(direct,1);assert.equal(fallback,1);assert.equal(result.bytes,188);
 });

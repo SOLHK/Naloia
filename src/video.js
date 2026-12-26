@@ -1,11 +1,12 @@
 import { isAdminRequest } from "./feedback.js";
-import { VideoError, allowedUrl, mediaExtension, normalizeVideoInput, parseHlsPlaylist, readBytes } from "../public/video-helpers.js";
+import { VideoError, allowedUrl, mediaExtension, normalizeVideoInput, parseHlsPlaylist, readBytes, retryTransient, transientHttp, validTs } from "../public/video-helpers.js";
 export { parseHlsPlaylist };
 import { extractPublicDouyinUrls, douyinVideoId } from "./douyin-public.js";
-const VIDEO_BUILD = "20261225.4";
+const VIDEO_BUILD = "20261226.1";
 
 const MAX_HTML_BYTES = 2 * 1024 * 1024;
 const HLS_BATCH_SIZE = 6;
+const HLS_SEGMENT_CONCURRENCY = 3;
 const MAX_SEGMENT_BYTES = 16 * 1024 * 1024;
 const FORMATS = new Map([
   ["mp4", "video/mp4"], ["webm", "video/webm"], ["mov", "video/quicktime"],
@@ -35,7 +36,7 @@ async function cancelBody(response) {
   try { await response.body?.cancel(); } catch {}
 }
 
-async function fetchPublic(value, env, fetchImpl, download = false) {
+async function fetchPublic(value, env, fetchImpl, download = false, signal = null) {
   let url = allowedUrl(value, env);
   for (let i = 0; i < 4; i++) {
     const controller = new AbortController();
@@ -45,7 +46,8 @@ async function fetchPublic(value, env, fetchImpl, download = false) {
       method: "GET",
       redirect: "manual",
       headers: { accept: "*/*" },
-      signal: download ? controller.signal : AbortSignal.timeout(20000)
+      signal: signal ? AbortSignal.any([signal,download ? controller.signal : AbortSignal.timeout(20000)])
+        : download ? controller.signal : AbortSignal.timeout(20000)
     }); } finally { clearTimeout(timer); }
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const location = response.headers.get("location");
@@ -59,7 +61,9 @@ async function fetchPublic(value, env, fetchImpl, download = false) {
       const hint = [400,401,403,410].includes(response.status)
         ? "，请检查原始链接是否完整、临时签名是否过期或来源是否允许请求"
         : "，请稍后重试或重新获取视频链接";
-      throw new VideoError(`来源返回 HTTP ${response.status}${hint}`, 502);
+      const error = new VideoError(`来源返回 HTTP ${response.status}${hint}`, 502);
+      error.retryable = transientHttp(response.status);
+      throw error;
     }
     return { response, url };
   }
@@ -176,32 +180,34 @@ function hlsSource(url, plan) {
     duration:Math.round(plan.duration),fingerprint:plan.fingerprint};
 }
 
-async function getTs(segment, env, fetchImpl, keys) {
-  let key;
-  if (segment.key) {
-    key = keys.get(segment.key.url);
-    if (!key) {
-      const {response} = await fetchPublic(segment.key.url,env,fetchImpl);
-      const raw = await readBytes(response,16);
-      if (raw.length !== 16) throw new VideoError("来源未返回有效 AES-128 密钥",502);
-      key = await crypto.subtle.importKey("raw",raw,"AES-CBC",false,["decrypt"]);
-      keys.set(segment.key.url,key);
+async function getTs(segment, env, fetchImpl, keys, signal) {
+  return retryTransient(async () => {
+    let key;
+    if (segment.key) {
+      const keyUrl = segment.key.url;
+      if (!keys.has(keyUrl)) {
+        const pending = (async () => {
+          const {response} = await fetchPublic(keyUrl,env,fetchImpl,false,signal);
+          const raw = await readBytes(response,16);
+          if (raw.length !== 16) throw new VideoError("来源未返回有效 AES-128 密钥",502);
+          return crypto.subtle.importKey("raw",raw,"AES-CBC",false,["decrypt"]);
+        })();
+        keys.set(keyUrl,pending);
+        pending.catch(() => { if(keys.get(keyUrl)===pending) keys.delete(keyUrl); });
+      }
+      key = await keys.get(keyUrl);
     }
-  }
-  const {response} = await fetchPublic(segment.url,env,fetchImpl);
-  let bytes = await readBytes(response,MAX_SEGMENT_BYTES);
-  if (key) {
-    try { bytes = new Uint8Array(await crypto.subtle.decrypt({name:"AES-CBC",iv:segment.key.iv},key,bytes)); }
-    catch { throw new VideoError("HLS 分片解密失败或链接已过期",502); }
-  }
-  if (bytes.length < 188 || bytes.length % 188 !== 0 ||
-      [0,188,376].some(i => i < bytes.length && bytes[i] !== 0x47)) {
-    throw new VideoError("来源返回的分片不是有效 MPEG-TS",415);
-  }
-  return bytes;
+    const {response} = await fetchPublic(segment.url,env,fetchImpl,false,signal);
+    let bytes = await readBytes(response,MAX_SEGMENT_BYTES);
+    if (key) {
+      try { bytes = new Uint8Array(await crypto.subtle.decrypt({name:"AES-CBC",iv:segment.key.iv},key,bytes)); }
+      catch { throw new VideoError("HLS 分片解密失败或链接已过期",502); }
+    }
+    return validTs(bytes);
+  },signal);
 }
 
-async function hlsChunk(plan, body, env, fetchImpl) {
+async function hlsChunk(plan, body, env, fetchImpl, signal) {
   const start = Number(body.start);
   if (!Number.isSafeInteger(start) || start < 0 || start >= plan.segments.length ||
       start % HLS_BATCH_SIZE !== 0 || body.fingerprint !== plan.fingerprint) {
@@ -209,20 +215,44 @@ async function hlsChunk(plan, body, env, fetchImpl) {
   }
   const segments = plan.segments.slice(start,start+HLS_BATCH_SIZE);
   const keys = new Map();
-  let index = 0;
-  // Fetch the first segment before returning 200, so expired URLs give a readable error.
-  const first = await getTs(segments[index++],env,fetchImpl,keys);
+  const abort = new AbortController();
+  const onAbort = () => abort.abort(signal.reason);
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener("abort",onAbort,{once:true});
+  const cleanup = () => signal?.removeEventListener("abort",onAbort);
+  const pending = new Map();
+  let next = 0, index = 0;
+  // Start three origin requests together and emit their results strictly in playlist order.
+  // Resolve errors into values to avoid unhandled rejections if a later segment fails first.
+  function fill() {
+    while (!abort.signal.aborted && pending.size < HLS_SEGMENT_CONCURRENCY && next < segments.length) {
+      const position = next++;
+      pending.set(position,getTs(segments[position],env,fetchImpl,keys,abort.signal)
+        .then(bytes=>({bytes}),error=>({error})));
+    }
+  }
+  async function take() {
+    if (abort.signal.aborted) throw abort.signal.reason;
+    const result = await pending.get(index);
+    pending.delete(index++);
+    if (result.error) throw result.error;
+    return result.bytes;
+  }
+  fill();
+  let first;
+  try { first = await take(); }
+  catch (error) { abort.abort(error); cleanup(); throw error; }
   const stream = new ReadableStream({
     async pull(controller) {
       try {
-        if (index === 1) { controller.enqueue(first); index++; return; }
-        const position = index-1;
-        if (position >= segments.length) { controller.close(); return; }
-        controller.enqueue(await getTs(segments[position],env,fetchImpl,keys));
-        index++;
-      } catch (error) { controller.error(error); }
-    }
-  });
+        if (first) {controller.enqueue(first);first=null;fill();return;}
+        if (index >= segments.length) {cleanup();controller.close();return;}
+        controller.enqueue(await take());
+        fill();
+      } catch (error) {abort.abort(error);cleanup();controller.error(error);}
+    },
+    cancel(reason) {abort.abort(reason);cleanup();}
+  },{highWaterMark:0});
   return new Response(stream,{headers:{"content-type":"video/mp2t","cache-control":"private, no-store",
     "x-content-type-options":"nosniff","x-hls-segments":String(segments.length)}});
 }
@@ -255,13 +285,13 @@ export async function handleVideoApi(request, env, fetchImpl = fetch) {
         if (typeof body.key?.iv !== "string" || !/^[a-f0-9]{32}$/i.test(body.key.iv)) throw new VideoError("HLS IV 无效",400);
         key = {url:keyUrl.href,iv:Uint8Array.from(body.key.iv.match(/../g),x=>parseInt(x,16))};
       }
-      const bytes = await getTs({url:url.href,key},env,fetchImpl,new Map());
+      const bytes = await getTs({url:url.href,key},env,fetchImpl,new Map(),request.signal);
       return new Response(bytes,{headers:{"content-type":"video/mp2t","cache-control":"private, no-store","x-content-type-options":"nosniff"}});
     }
     const initial = allowedUrl(normalizeVideoInput(body?.url), env);
     if (mediaExtension(initial) === "m3u8" || path.endsWith("/hls-chunk")) {
       const plan = await loadHlsPlan(initial.href, env, fetchImpl);
-      if (path.endsWith("/hls-chunk")) return await hlsChunk(plan, body, env, fetchImpl);
+      if (path.endsWith("/hls-chunk")) return await hlsChunk(plan, body, env, fetchImpl, request.signal);
       if (path.endsWith("/download")) {
         throw new VideoError("请使用网页中的 HLS 下载按钮分批合并", 415);
       }
@@ -324,7 +354,7 @@ export async function handleVideoApi(request, env, fetchImpl = fetch) {
     }
     return json({ sources, pageUrl: url.href });
   } catch (error) {
-    if (error instanceof VideoError) return json({ error: error.message }, error.status);
+    if (error instanceof VideoError) return json({ error: error.message, ...(error.retryable === true ? {retryable:true} : {}) }, error.status);
     return json({ error: "来源访问失败，请检查网络或视频链接是否有效" }, 502);
   }
 }
