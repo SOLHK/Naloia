@@ -158,6 +158,61 @@ test("handleDownloadProxy enforces plugin allowlist and safe filenames", async (
   assert.equal(ok.headers.get("content-disposition"), 'attachment; filename="Honggo-1.7.1.dylib"');
 });
 
+test("release downloads recover from GitHub web rate limits by exact tag and asset", async () => {
+  const tag = "Dye_3.4.4";
+  const filename = `${tag}_arm64.dylib`;
+  const url = `https://naloia.example/download/dye/${tag}/${filename}`;
+  const repo = "SOLHK/DYe";
+  const api = `https://api.github.com/repos/${repo}/releases`;
+  const cdn = "https://release-assets.githubusercontent.com/example";
+  const header = { "content-type": "application/octet-stream", "content-length": "12" };
+  const mockFetch = async (upstream, options) => {
+    if (upstream === `https://github.com/${repo}/releases/download/${tag}/${filename}`) {
+      assert.equal(options.method, "GET");
+      return new Response(null, { status: 429 });
+    }
+    if (upstream === `${api}/tags/${tag}`) {
+      assert.equal(options.headers.authorization, "Bearer test-token");
+      return Response.json({ assets: [
+        { id: 1, name: `${tag}_arm64e.dylib`, state: "uploaded" },
+        { id: 2, name: filename, state: "uploaded", size: 12 }
+      ] });
+    }
+    if (upstream === `${api}/assets/2`) {
+      assert.equal(options.headers.accept, "application/octet-stream");
+      assert.equal(options.method, "GET");
+      return new Response(null, { status: 302, headers: { location: cdn } });
+    }
+    assert.equal(upstream, cdn);
+    assert.equal(options.headers.authorization, undefined);
+    return new Response("binary-bytes", { headers: header });
+  };
+  const env = { GITHUB_TOKEN: "test-token" };
+  const download = await handleDownloadProxy(new Request(url), env, null, mockFetch);
+  assert.equal(download.status, 200);
+  assert.equal(await download.text(), "binary-bytes");
+  const head = await handleDownloadProxy(new Request(url, { method: "HEAD" }), env, null, (upstream, options) => {
+    assert.equal(upstream, `${api}/tags/${tag}`);
+    return mockFetch(upstream, options);
+  });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get("content-length"), "12");
+  assert.equal(head.body, null);
+});
+
+test("release downloads report sustained throttling as temporary and uncacheable", async () => {
+  const response = await handleDownloadProxy(
+    new Request("https://naloia.example/download/dye/Dye_3.4.4/Dye_3.4.4_arm64.dylib"),
+    {},
+    null,
+    async () => new Response(null, { status: 429, headers: { "retry-after": "60" } })
+  );
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get("retry-after"), "60");
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await response.json(), { error: "Upstream release download unavailable", status: 429 });
+});
+
 test("handleArtifactDownloadProxy validates allowlist and token", async () => {
   const mockFetch = async () => new Response("zip-bytes", {
     status: 200,

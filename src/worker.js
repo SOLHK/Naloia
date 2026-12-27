@@ -284,13 +284,45 @@ async function fetchFollowSignedRedirect(upstreamUrl, headers, method, fetchImpl
         redirect: "follow",
         cf: {
           cacheEverything: true,
-          cacheTtl: DOWNLOAD_CACHE_TTL_SECONDS
+          cacheTtlByStatus: { "200-299": DOWNLOAD_CACHE_TTL_SECONDS, "400-599": -1 }
         }
       });
     }
   }
 
   return first;
+}
+
+async function fetchReleaseAssetViaApi(plugin, tag, filename, method, env, fetchImpl) {
+  const apiBase = `https://api.github.com/repos/${plugin.repo}/releases`;
+  const headers = githubHeaders(env);
+  const release = await fetchImpl(`${apiBase}/tags/${encodeURIComponent(tag)}`, { headers, redirect: "manual" });
+  if (!release.ok) return release;
+
+  const metadata = await release.json();
+  const asset = metadata.assets?.find((entry) => entry.name === filename && entry.state === "uploaded");
+  if (metadata.draft || !asset || !Number.isSafeInteger(asset.id)) {
+    return new Response(null, { status: 404 });
+  }
+
+  if (method === "HEAD") {
+    return new Response(null, {
+      headers: {
+        "content-type": asset.content_type || "application/octet-stream",
+        "content-length": String(asset.size)
+      }
+    });
+  }
+
+  const binary = await fetchFollowSignedRedirect(`${apiBase}/assets/${asset.id}`, {
+    ...headers,
+    accept: "application/octet-stream"
+  }, "GET", fetchImpl);
+  if (binary.ok && binary.headers.get("content-type")?.includes("json")) {
+    await binary.body?.cancel();
+    return new Response(null, { status: 502 });
+  }
+  return binary;
 }
 
 export async function handleDownloadProxy(request, env, ctx = null, fetchImpl = fetch) {
@@ -329,11 +361,15 @@ export async function handleDownloadProxy(request, env, ctx = null, fetchImpl = 
   const cache = typeof caches !== "undefined" ? caches.default : null;
   const cacheKey = new Request(`${url.origin}${url.pathname}`, { method: "GET" });
 
-  if (cache && request.method === "GET") {
+  if (cache) {
     const cached = await cache.match(cacheKey);
     if (cached) {
       const hitHeaders = new Headers(cached.headers);
       hitHeaders.set("x-naloia-cache", "HIT");
+      if (request.method === "HEAD") {
+        await cached.body?.cancel();
+        return new Response(null, { status: cached.status, headers: hitHeaders });
+      }
       return new Response(cached.body, { status: cached.status, headers: hitHeaders });
     }
   }
@@ -346,17 +382,29 @@ export async function handleDownloadProxy(request, env, ctx = null, fetchImpl = 
     upstreamHeaders.authorization = `Bearer ${env.GITHUB_TOKEN}`;
   }
 
-  const upstream = await fetchFollowSignedRedirect(
-    upstreamUrl,
-    upstreamHeaders,
-    request.method === "HEAD" ? "HEAD" : "GET",
-    fetchImpl
-  );
+  const method = request.method === "HEAD" ? "HEAD" : "GET";
+  let upstream = method === "HEAD"
+    ? await fetchReleaseAssetViaApi(plugin, tag, filename, method, env, fetchImpl)
+    : null;
+  if (!upstream || (!upstream.ok && upstream.status !== 404)) {
+    await upstream?.body?.cancel();
+    upstream = await fetchFollowSignedRedirect(upstreamUrl, upstreamHeaders, "GET", fetchImpl);
+    if (method === "GET" && (upstream.status === 403 || upstream.status === 429 || upstream.status >= 500)) {
+      await upstream.body?.cancel();
+      upstream = await fetchReleaseAssetViaApi(plugin, tag, filename, method, env, fetchImpl);
+    }
+  }
 
   if (!upstream.ok) {
+    const retryAfter = upstream.headers.get("retry-after");
+    await upstream.body?.cancel();
     return jsonResponse(
-      { error: "Upstream release asset not found", status: upstream.status },
-      upstream.status === 404 ? 404 : 502
+      {
+        error: upstream.status === 404 ? "Upstream release asset not found" : "Upstream release download unavailable",
+        status: upstream.status
+      },
+      upstream.status === 404 ? 404 : upstream.status === 429 ? 503 : 502,
+      { "cache-control": "no-store", ...(retryAfter ? { "retry-after": retryAfter } : {}) }
     );
   }
 
@@ -376,6 +424,7 @@ export async function handleDownloadProxy(request, env, ctx = null, fetchImpl = 
   headers.set("x-content-type-options", "nosniff");
   headers.set("x-naloia-cache", "MISS");
 
+  if (method === "HEAD") await upstream.body?.cancel();
   const response = new Response(request.method === "HEAD" ? null : upstream.body, {
     status: 200,
     headers
