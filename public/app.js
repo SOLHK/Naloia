@@ -2,8 +2,8 @@ import {
   ATTACHMENT_RETENTION_DAYS, ATTACHMENT_RETENTION_MS, ATTACHMENTS_EXPIRED_MESSAGE, FEEDBACK_STATUS_LABELS
 } from "./feedback-status.js";
 import { initRewardDialogs, showFeedbackSuccess } from "./reward.js";
-import { normalizeVideoInput, mediaExtension, readBytes } from "./video-helpers.js?v=20261226speed";
-import { resolveBrowserHls, downloadBrowserHls, downloadWorkerBatches } from "./video-native.js?v=20261226speed";
+import { normalizeVideoInput, mediaExtension, readBytes } from "./video-helpers.js?v=20261227fast";
+import { resolveBrowserHls, downloadBrowserHls, downloadWorkerBatches } from "./video-native.js?v=20261227fast";
 
 const state = {
   plugins: [],
@@ -2197,8 +2197,8 @@ async function ensureVideoAdmin(signal) {
     showToast("开发者会话已过期，请重新登录");
     throw new Error("请重新登录开发者");
   }
-  if (!response.ok || !data.isAdmin || data.version !== "20261226.1") {
-    throw new Error("视频工具前后端版本未同步，请稍后刷新官网（需要 20261226.1）");
+  if (!response.ok || !data.isAdmin || data.version !== "20261227.1") {
+    throw new Error("视频工具前后端版本未同步，请稍后刷新官网（需要 20261227.1）");
   }
 }
 
@@ -2214,6 +2214,9 @@ async function videoPost(endpoint, body, signal) {
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
     const error = new Error(data.error || `请求失败（HTTP ${response.status}）`);
+    error.status = response.status;
+    error.upstreamStatus = data.upstreamStatus;
+    error.retryAfterMs = data.retryAfterMs;
     error.retryable = data.retryable === true || [408,429,500,503,504].includes(response.status);
     throw error;
   }
@@ -2236,8 +2239,18 @@ async function downloadWorkerHls(source, signal, status) {
   const startedAt = performance.now();
   return downloadWorkerBatches(plan,signal,(count,total,bytes) => {
     status.textContent = formatVideoProgress("服务器并行下载",count,total,bytes,startedAt);
-  },(start,activeSignal) => videoPost("/api/admin/video/hls-chunk",
-      {url:plan.url,start,fingerprint:plan.fingerprint},activeSignal));
+  },async(start,activeSignal,attempt) => {
+    const request={url:plan.url,start,fingerprint:plan.fingerprint};
+    const ticket=attempt===0 ? plan.batchTickets?.[start/plan.batchSize] : null;
+    try {
+      return await videoPost("/api/admin/video/hls-chunk",{...request,ticket:ticket || undefined},activeSignal);
+    } catch(error) {
+      // A CDN may rotate signed URLs before the ticket itself expires. Reload
+      // only this affected batch; the server still verifies its fingerprint.
+      if(!ticket || activeSignal.aborted || ![400,401,403,404,410].includes(error.upstreamStatus))throw error;
+      return videoPost("/api/admin/video/hls-chunk",request,activeSignal);
+    }
+  });
 }
 
 async function downloadHls(source, button, status) {
@@ -2266,7 +2279,7 @@ async function downloadHls(source, button, status) {
     try {
       result = source.localPlan ? await direct() : await downloadWorkerHls(source,signal,status);
     } catch (firstError) {
-      if (signal.aborted || !state.isAdmin || firstError.status === 413 || /256 MB/.test(firstError.message)) throw firstError;
+      if (signal.aborted || !state.isAdmin || firstError.status === 413 || firstError.upstreamStatus === 429 || firstError.status === 429 || /256 MB/.test(firstError.message)) throw firstError;
       status.textContent = source.localPlan ? "浏览器直连失败，尝试服务器下载…" : "服务器下载失败，尝试浏览器直连…";
       try {
         result = source.localPlan ? await downloadWorkerHls(source,signal,status) : await direct();

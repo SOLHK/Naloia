@@ -1,8 +1,9 @@
 import { isAdminRequest } from "./feedback.js";
-import { VideoError, allowedUrl, mediaExtension, normalizeVideoInput, parseHlsPlaylist, readBytes, retryTransient, transientHttp, validTs } from "../public/video-helpers.js";
+import { VideoError, allowedUrl, mediaExtension, normalizeVideoInput, parseHlsPlaylist, readBytes, retryTransient, transientHttp, responseRetryDelay, validTs } from "../public/video-helpers.js";
 export { parseHlsPlaylist };
 import { extractPublicDouyinUrls, douyinVideoId } from "./douyin-public.js";
-const VIDEO_BUILD = "20261226.1";
+import {issueBatchTickets, redeemBatchTicket, MAX_VIDEO_REQUEST} from "./hls-tickets.js";
+const VIDEO_BUILD = "20261227.1";
 
 const MAX_HTML_BYTES = 2 * 1024 * 1024;
 const HLS_BATCH_SIZE = 6;
@@ -63,6 +64,8 @@ async function fetchPublic(value, env, fetchImpl, download = false, signal = nul
         : "，请稍后重试或重新获取视频链接";
       const error = new VideoError(`来源返回 HTTP ${response.status}${hint}`, 502);
       error.retryable = transientHttp(response.status);
+      error.upstreamStatus=response.status;
+      error.retryAfterMs=responseRetryDelay(response);
       throw error;
     }
     return { response, url };
@@ -175,12 +178,13 @@ async function loadHlsPlan(url, env, fetchImpl, initial = null) {
   throw new VideoError("HLS 清单嵌套次数过多",415);
 }
 
-function hlsSource(url, plan) {
+async function hlsSource(url, plan, env) {
+  const batchTickets = await issueBatchTickets(url,plan,HLS_BATCH_SIZE,env.ADMIN_PASSWORD);
   return {url,format:"HLS",downloadable:true,segmentCount:plan.segments.length,batchSize:HLS_BATCH_SIZE,
-    duration:Math.round(plan.duration),fingerprint:plan.fingerprint};
+    duration:Math.round(plan.duration),fingerprint:plan.fingerprint,batchTickets};
 }
 
-async function getTs(segment, env, fetchImpl, keys, signal) {
+async function getTs(segment, env, fetchImpl, keys, signal, onThrottle = ()=>{}) {
   return retryTransient(async () => {
     let key;
     if (segment.key) {
@@ -204,7 +208,10 @@ async function getTs(segment, env, fetchImpl, keys, signal) {
       catch { throw new VideoError("HLS 分片解密失败或链接已过期",502); }
     }
     return validTs(bytes);
-  },signal);
+  },signal,error=>{
+    if(error?.upstreamStatus===429)onThrottle();
+    return error?.retryable===true || error?.name==="TimeoutError" || error instanceof TypeError;
+  });
 }
 
 async function hlsChunk(plan, body, env, fetchImpl, signal) {
@@ -213,7 +220,10 @@ async function hlsChunk(plan, body, env, fetchImpl, signal) {
       start % HLS_BATCH_SIZE !== 0 || body.fingerprint !== plan.fingerprint) {
     throw new VideoError("分片序号无效或清单已变化，请重新解析",409);
   }
-  const segments = plan.segments.slice(start,start+HLS_BATCH_SIZE);
+  return streamHlsBatch(plan.segments.slice(start,start+HLS_BATCH_SIZE),env,fetchImpl,signal);
+}
+
+async function streamHlsBatch(segments,env,fetchImpl,signal) {
   const keys = new Map();
   const abort = new AbortController();
   const onAbort = () => abort.abort(signal.reason);
@@ -221,13 +231,13 @@ async function hlsChunk(plan, body, env, fetchImpl, signal) {
   else signal?.addEventListener("abort",onAbort,{once:true});
   const cleanup = () => signal?.removeEventListener("abort",onAbort);
   const pending = new Map();
-  let next = 0, index = 0;
+  let next = 0, index = 0, concurrency=HLS_SEGMENT_CONCURRENCY;
   // Start three origin requests together and emit their results strictly in playlist order.
   // Resolve errors into values to avoid unhandled rejections if a later segment fails first.
   function fill() {
-    while (!abort.signal.aborted && pending.size < HLS_SEGMENT_CONCURRENCY && next < segments.length) {
+    while (!abort.signal.aborted && pending.size < concurrency && next < segments.length) {
       const position = next++;
-      pending.set(position,getTs(segments[position],env,fetchImpl,keys,abort.signal)
+      pending.set(position,getTs(segments[position],env,fetchImpl,keys,abort.signal,()=>{concurrency=1;})
         .then(bytes=>({bytes}),error=>({error})));
     }
   }
@@ -272,10 +282,14 @@ export async function handleVideoApi(request, env, fetchImpl = fetch) {
   try {
     if (!["/api/admin/video/resolve", "/api/admin/video/download", "/api/admin/video/hls-chunk", "/api/admin/video/hls-segment"].includes(path)) return json({ error: "Not Found" }, 404);
     const contentType = request.headers.get("content-type") || "";
-    if (Number(request.headers.get("content-length")) > 16384) throw new VideoError("请求过大", 413);
-    const body = contentType.includes("application/json")
-      ? await request.json().catch(() => null)
-      : Object.fromEntries(new URLSearchParams(await request.text()));
+    if (Number(request.headers.get("content-length")) > MAX_VIDEO_REQUEST) throw new VideoError("请求过大",413);
+    let raw;
+    try {raw=new TextDecoder().decode(await readBytes(request,MAX_VIDEO_REQUEST));}
+    catch(error){if(error.status===413)throw new VideoError("请求过大",413);throw error;}
+    let body;
+    if(contentType.includes("application/json")){
+      try {body=JSON.parse(raw);} catch {throw new VideoError("请求格式错误",400);}
+    } else body=Object.fromEntries(new URLSearchParams(raw));
     if (path.endsWith("/hls-segment")) {
       const url = allowedUrl(body?.url, env);
       if (mediaExtension(url) !== "ts") throw new VideoError("当前仅支持 MPEG-TS 分片",415);
@@ -289,13 +303,17 @@ export async function handleVideoApi(request, env, fetchImpl = fetch) {
       return new Response(bytes,{headers:{"content-type":"video/mp2t","cache-control":"private, no-store","x-content-type-options":"nosniff"}});
     }
     const initial = allowedUrl(normalizeVideoInput(body?.url), env);
+    if (path.endsWith("/hls-chunk") && body.ticket != null) {
+      const segments=await redeemBatchTicket(body.ticket,initial.href,Number(body.start),body.fingerprint,HLS_BATCH_SIZE,env);
+      if(segments) return await streamHlsBatch(segments,env,fetchImpl,request.signal);
+    }
     if (mediaExtension(initial) === "m3u8" || path.endsWith("/hls-chunk")) {
       const plan = await loadHlsPlan(initial.href, env, fetchImpl);
       if (path.endsWith("/hls-chunk")) return await hlsChunk(plan, body, env, fetchImpl, request.signal);
       if (path.endsWith("/download")) {
         throw new VideoError("请使用网页中的 HLS 下载按钮分批合并", 415);
       }
-      return json({ sources: [hlsSource(initial.href, plan)] });
+      return json({ sources: [await hlsSource(initial.href, plan, env)] });
     }
     const { response, url } = await fetchPublic(initial.href, env, fetchImpl, path.endsWith("/download"));
     const mime = mimeType(response);
@@ -306,7 +324,7 @@ export async function handleVideoApi(request, env, fetchImpl = fetch) {
     if (/(?:mpegurl|m3u8)/i.test(mime)) {
       const plan = await loadHlsPlan(url.href, env, fetchImpl, { response, url });
       if (path.endsWith("/download")) throw new VideoError("请使用网页中的 HLS 下载按钮分批合并", 415);
-      return json({ sources: [hlsSource(initial.href, plan)] });
+      return json({ sources: [await hlsSource(initial.href, plan, env)] });
     }
     if (path.endsWith("/download")) {
       if (!ext) {
@@ -354,7 +372,8 @@ export async function handleVideoApi(request, env, fetchImpl = fetch) {
     }
     return json({ sources, pageUrl: url.href });
   } catch (error) {
-    if (error instanceof VideoError) return json({ error: error.message, ...(error.retryable === true ? {retryable:true} : {}) }, error.status);
+    if (error instanceof VideoError) return json({ error: error.message, ...(error.retryable === true ? {retryable:true} : {}),
+      ...(error.upstreamStatus ? {upstreamStatus:error.upstreamStatus,retryAfterMs:error.retryAfterMs} : {}) }, error.status);
     return json({ error: "来源访问失败，请检查网络或视频链接是否有效" }, 502);
   }
 }

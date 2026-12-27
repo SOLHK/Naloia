@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import worker from "../src/worker.js";
 import { extractVideoSources, handleVideoApi } from "../src/video.js";
 import { normalizeVideoInput } from "../public/video-helpers.js";
-import { resolveBrowserHls, downloadBrowserHls, downloadWorkerBatches, BROWSER_CONCURRENCY } from "../public/video-native.js";
+import { resolveBrowserHls, downloadBrowserHls, downloadWorkerBatches, BROWSER_CONCURRENCY, WORKER_BATCH_CONCURRENCY, downloadConcurrency } from "../public/video-native.js";
 
 const env = { ADMIN_PASSWORD: "test-password" };
 const origin = "https://naloia.example";
@@ -321,7 +321,7 @@ test("video build endpoint requires developer session and exposes synchronized b
   const cookie=await login();
   const response=await worker.fetch(new Request(path,{headers:{cookie}}),env);
   assert.equal(response.status,200);
-  assert.deepEqual(await response.json(),{isAdmin:true,version:"20261226.1"});
+  assert.deepEqual(await response.json(),{isAdmin:true,version:"20261227.1"});
   assert.equal(response.headers.get("cache-control"),"private, no-store");
 });
 
@@ -347,7 +347,7 @@ const pause = ms => new Promise(resolve=>setTimeout(resolve,ms));
 const tsPacket = i => {const bytes=new Uint8Array(188).fill(i);bytes[0]=0x47;return bytes;};
 const syntheticPlan = n => ({segments:Array.from({length:n},(_,i)=>({url:`https://media.example.org/${i}.ts`,key:null}))});
 
-test("browser HLS uses six concurrent downloads and emits original playlist order",async()=>{
+test("browser HLS uses eight concurrent downloads and emits original playlist order",async()=>{
   const n=15, plan=syntheticPlan(n);
   let active=0, peak=0;
   const progress=[];
@@ -397,7 +397,7 @@ test("cancelling parallel browser HLS stops queued downloads and aborts in-fligh
   });
   controller.abort();
   await assert.rejects(promise,{name:"AbortError"});
-  assert.equal(calls,6);assert.equal(aborted,6);assert.equal(progress.length,0);
+  assert.equal(calls,BROWSER_CONCURRENCY);assert.equal(aborted,BROWSER_CONCURRENCY);assert.equal(progress.length,0);
 });
 
 test("server HLS batch fetches up to 3 origin segments in parallel and streams them in order",async()=>{
@@ -418,7 +418,7 @@ test("server HLS batch fetches up to 3 origin segments in parallel and streams t
   assert.equal(peak,3);assert.equal(calls,6);
 });
 
-test("browser worker-batch mode downloads two batches concurrently, retries failed partial stream, preserves order",async()=>{
+test("browser worker-batch mode downloads three batches concurrently, retries failed partial stream, preserves order",async()=>{
   const plan={segmentCount:13,batchSize:6};
   let active=0,peak=0,attempts=0;
   const result=await downloadWorkerBatches(plan,undefined,()=>{},async start=>{
@@ -434,7 +434,7 @@ test("browser worker-batch mode downloads two batches concurrently, retries fail
     const data=new Uint8Array(Array.from({length:Math.min(6,13-start)},(_,i)=>[...tsPacket(start+i)]).flat());
     return new Response(data);
   });
-  assert.equal(peak,2);assert.equal(attempts,2);assert.equal(result.bytes,13*188);
+  assert.equal(peak,WORKER_BATCH_CONCURRENCY);assert.equal(attempts,2);assert.equal(result.bytes,13*188);
   assert.deepEqual(new Uint8Array(await result.blob.arrayBuffer()),new Uint8Array(Array.from({length:13},(_,i)=>[...tsPacket(i)]).flat()));
 });
 
@@ -444,4 +444,105 @@ test("permanent browser origin error goes directly to authenticated fallback wit
     direct++;return new Response(null,{status:403});
   },async()=>{fallback++;return tsPacket(0);});
   assert.equal(direct,1);assert.equal(fallback,1);assert.equal(result.bytes,188);
+});
+
+test("signed HLS batch tickets skip repeat manifest requests and preserve exact signed URLs and ordered output",async()=>{
+  const cookie=await login(), url="https://media.example.org/test.m3u8?auth=original";
+  const manifest="#EXTM3U\n"+Array.from({length:20},(_,i)=>`#EXTINF:1,\n${i}.ts?auth=original-${i}`).join("\n")+"\n#EXT-X-ENDLIST";
+  let manifestCalls=0, segmentCalls=0;
+  const mock=async source=>{
+    if(source===url){manifestCalls++;return new Response(manifest);}
+    const parsed=new URL(source),i=Number(parsed.pathname.match(/\d+/)[0]);
+    assert.equal(parsed.searchParams.get("auth"),`original-${i}`);segmentCalls++;
+    return new Response(tsPacket(i));
+  };
+  const [plan]=(await (await handleVideoApi(req("resolve",url,cookie),env,mock)).json()).sources;
+  assert.equal(plan.batchTickets.length,4);
+  const result=await downloadWorkerBatches(plan,undefined,()=>{},async start=>{
+    const res=await handleVideoApi(req("hls-chunk",url,cookie,{body:{start,fingerprint:plan.fingerprint,ticket:plan.batchTickets[start/6]}}),env,mock);
+    assert.equal(res.status,200);return res;
+  });
+  assert.equal(manifestCalls,1);assert.equal(segmentCalls,20);
+  assert.deepEqual(new Uint8Array(await result.blob.arrayBuffer()),new Uint8Array(Array.from({length:20},(_,i)=>[...tsPacket(i)]).flat()));
+});
+
+test("tampered, mismatched and unauthenticated batch proofs are rejected before fetching upstream",async()=>{
+  const cookie=await login(), url="https://media.example.org/test.m3u8";
+  const mock=async()=>new Response("#EXTM3U\n#EXTINF:1,\n0.ts\n#EXT-X-ENDLIST");
+  const [plan]=(await (await handleVideoApi(req("resolve",url,cookie),env,mock)).json()).sources;
+  const ticket=plan.batchTickets[0], body={start:0,fingerprint:plan.fingerprint,ticket};
+  const never=()=>assert.fail("unauthorized origin request");
+  for(const bad of [
+    {...body,ticket:{...ticket,payload:ticket.payload.replace("0.ts","1.ts")}},
+    {...body,fingerprint:"forged"},
+    {...body,start:6},
+    {...body,ticket:{...ticket,signature:"0".repeat(64)}}
+  ]) {
+    assert.equal((await handleVideoApi(req("hls-chunk",url,cookie,{body:bad}),env,never)).status,409);
+  }
+  assert.equal((await handleVideoApi(req("hls-chunk",url,undefined,{body}),env,never)).status,401);
+  assert.equal((await handleVideoApi(req("hls-chunk","https://other.example.org/a.m3u8",cookie,{body}),env,never)).status,409);
+});
+
+test("expired genuine tickets safely fall back to fresh manifest and oversized requests are rejected",async()=>{
+  const {issueBatchTickets}=await import("../src/hls-tickets.js");
+  const {parseHlsPlaylist}=await import("../public/video-helpers.js");
+  const cookie=await login(),url="https://media.example.org/test.m3u8";
+  const manifest="#EXTM3U\n#EXTINF:1,\n0.ts\n#EXT-X-ENDLIST";
+  const plan=await parseHlsPlaylist(manifest,url,env);
+  const [ticket]=await issueBatchTickets(url,plan,6,env.ADMIN_PASSWORD,Date.now()-11*60*1000);
+  let manifestCalls=0;
+  const response=await handleVideoApi(req("hls-chunk",url,cookie,{body:{start:0,fingerprint:plan.fingerprint,ticket}}),env,async source=>{
+    if(source===url){manifestCalls++;return new Response(manifest);}
+    return new Response(tsPacket(0));
+  });
+  assert.equal(response.status,200);assert.equal((await response.arrayBuffer()).byteLength,188);assert.equal(manifestCalls,1);
+  const oversized=req("hls-chunk",url,cookie,{body:{start:0,fingerprint:plan.fingerprint,ticket:{payload:"x".repeat(17000),signature:"0".repeat(64)}}});
+  assert.equal((await handleVideoApi(oversized,env,()=>assert.fail())).status,413);
+});
+
+test("overlarge proofs gracefully omit tickets and retain legacy manifest compatibility",async()=>{
+  const {issueBatchTickets}=await import("../src/hls-tickets.js");
+  const url="https://media.example.org/test.m3u8";
+  const segments=Array.from({length:6},(_,i)=>({url:`https://media.example.org/${i}.ts?signature=${"a".repeat(4000)}`,key:null}));
+  const tickets=await issueBatchTickets(url,{segments,fingerprint:"a".repeat(64)},6,env.ADMIN_PASSWORD);
+  assert.deepEqual(tickets,[null]);
+});
+
+test("CORS-blocked origins avoid repeating direct requests for later segments",async()=>{
+  let direct=0,fallback=0;
+  const result=await downloadBrowserHls(syntheticPlan(32),undefined,()=>{},async()=>{
+    direct++;
+    throw new TypeError("CORS or network");
+  },async segment=>{
+    fallback++;
+    return tsPacket(Number(new URL(segment.url).pathname.match(/\d+/)[0]));
+  });
+  assert.ok(direct<=BROWSER_CONCURRENCY);
+  assert.equal(fallback,32);
+  assert.equal(result.bytes,32*188);
+});
+
+test("constrained networks use fewer requests and 429 reduces future browser concurrency",async()=>{
+  assert.equal(downloadConcurrency(8,{saveData:true}),2);
+  assert.equal(downloadConcurrency(8,{effectiveType:"3g"}),4);
+  assert.equal(downloadConcurrency(8,{effectiveType:"4g"}),8);
+  let active=0,latePeak=0,first=true;
+  const result=await downloadBrowserHls(syntheticPlan(24),undefined,()=>{},async url=>{
+    const i=Number(new URL(url).pathname.match(/\d+/)[0]);
+    if(i===0&&first){first=false;return new Response(null,{status:429,headers:{"retry-after":"0"}});}
+    if(i>=8){active++;latePeak=Math.max(latePeak,active);}
+    await pause(10);
+    if(i>=8)active--;
+    return new Response(tsPacket(i));
+  });
+  assert.ok(latePeak<=3);assert.equal(result.bytes,24*188);
+});
+
+test("explicit source throttling never switches to proxy to ignore long retry-after",async()=>{
+  let direct=0,fallback=0;
+  await assert.rejects(downloadBrowserHls(syntheticPlan(1),undefined,()=>{},async()=>{
+    direct++;return new Response(null,{status:429,headers:{"retry-after":"120"}});
+  },async()=>{fallback++;return tsPacket(0);}),/429/);
+  assert.equal(direct,1);assert.equal(fallback,0);
 });

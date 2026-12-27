@@ -144,32 +144,51 @@ export async function readBytes(response, max) {
 export async function mapConcurrent(items, limit, signal, task) {
   if (signal?.aborted) throw signal.reason;
   const controller = new AbortController();
-  const abort = () => controller.abort(signal.reason);
-  signal?.addEventListener("abort", abort, {once:true});
   const results = new Array(items.length);
-  let next = 0;
-  async function worker() {
-    while (!controller.signal.aborted) {
-      const index = next++;
-      if (index >= items.length) return;
-      results[index] = await task(items[index], index, controller.signal);
+  let next = 0, active = 0, done = false;
+  return new Promise((resolve,reject)=>{
+    const cleanup = () => signal?.removeEventListener("abort",abort);
+    const finish = () => {done=true;cleanup();resolve(results);};
+    const fail = error => {
+      if(done)return;
+      done=true;
+      controller.abort(error);
+      cleanup();
+      reject(error);
+    };
+    const abort = () => fail(signal.reason);
+    function pump() {
+      if(done)return;
+      const cap=Math.max(1,Math.floor(typeof limit==="function"?limit():limit));
+      while(!done && next<items.length && active<cap){
+        const index=next++;
+        active++;
+        let pending;
+        try {pending=task(items[index],index,controller.signal);}
+        catch(error){fail(error);return;}
+        Promise.resolve(pending).then(value=>{
+          if(done)return;
+          results[index]=value;
+          active--;
+          pump();
+        },fail);
+      }
+      if(!done && next===items.length && active===0)finish();
     }
-    throw controller.signal.reason;
-  }
-  try {
-    await Promise.all(Array.from({length:Math.min(limit,items.length)},worker));
-    if (controller.signal.aborted) throw controller.signal.reason;
-    return results;
-  } catch (error) {
-    controller.abort(error);
-    throw error;
-  } finally {
-    signal?.removeEventListener("abort", abort);
-  }
+    signal?.addEventListener("abort",abort,{once:true});
+    pump();
+  });
 }
 
 export function transientHttp(status) {
   return [408,425,429,500,502,503,504].includes(status);
+}
+
+export function responseRetryDelay(response,now=Date.now()){
+  const value=response.headers.get("retry-after")?.trim();
+  if(value && /^\d+$/.test(value))return Math.min(30001,Number(value)*1000);
+  if(value){const date=Date.parse(value);if(Number.isFinite(date))return Math.min(30001,Math.max(0,date-now));}
+  return response.status===429 ? 1000 : 300;
 }
 
 // Retry only transient network / server failures, with a short abortable backoff.
@@ -181,9 +200,12 @@ export async function retryTransient(task, signal, shouldRetry = error =>
     catch (error) {
       if (signal?.aborted) throw signal.reason;
       if (attempt >= 1 || !shouldRetry(error)) throw error;
+      const delay = Number.isFinite(error?.retryAfterMs) ? Math.max(0,error.retryAfterMs) : 300;
+      // Do not hammer the server or ignore lengthy explicit Retry-After values.
+      if (delay>30000) throw error;
       await new Promise((resolve,reject) => {
         const cleanup = () => signal?.removeEventListener("abort",abort);
-        const timer = setTimeout(() => {cleanup();resolve();},300);
+        const timer = setTimeout(() => {cleanup();resolve();},delay);
         const abort = () => {clearTimeout(timer);cleanup();reject(signal.reason);};
         signal?.addEventListener("abort",abort,{once:true});
       });
