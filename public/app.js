@@ -1,6 +1,7 @@
 import {
   ATTACHMENT_RETENTION_DAYS, ATTACHMENT_RETENTION_MS, ATTACHMENTS_EXPIRED_MESSAGE, FEEDBACK_STATUS_LABELS
 } from "./feedback-status.js";
+import { repairCenter } from "./repair-center.js";
 import { initRewardDialogs, showFeedbackSuccess } from "./reward.js";
 import { normalizeVideoInput, mediaExtension, readBytes } from "./video-helpers.js?v=20261227fast";
 import { resolveBrowserHls, downloadBrowserHls, downloadWorkerBatches } from "./video-native.js?v=20261227fast";
@@ -1226,6 +1227,12 @@ function updateUserAccountUI() {
 
 function updateAdminButtonUI() {
   const { isAdmin } = state;
+  const repairPanel = document.getElementById("repair-panel");
+  repairPanel.hidden = !isAdmin;
+  if (!isAdmin) {
+    repairPanel.querySelector("details").open=false;
+    document.getElementById("repair-center").replaceChildren();
+  }
   updateVideoToolUI(isAdmin);
   document.getElementById("feedback-board-root").dataset.admin = String(isAdmin);
   const btn = document.getElementById("admin-auth-btn");
@@ -1472,7 +1479,12 @@ async function fetchFeedbackList() {
     state.user = data.user || null;
     state.myStats = data.myStats || { total: 0, unread: 0 };
     state.feedbackItems = Array.isArray(data.items) ? data.items : [];
-
+    const requested=new URLSearchParams(location.search).get("repair");
+    if (requested && /^(bug|simulation)_[a-z0-9_]+$/.test(requested) && state.isAdmin) {
+      history.replaceState(null,"",location.pathname);
+      if (!state.feedbackBoardOpen) openFeedbackBoard();
+      await openRepairTicket(requested);
+    }
     updateAdminButtonUI();
     updateUserAccountUI();
     updateFeedbackEntryBadges();
@@ -2881,6 +2893,18 @@ initSegmentedControl();
 initDetailSheet();
 initCommandPalette();
 initVideoTool();
+async function openRepairTicket(id) {
+  if (!state.feedbackItems.some(i=>i.id===id)) {
+    const res=await fetch("/api/ai-admin/tickets/"+encodeURIComponent(id)+"/original",{cache:"no-store"});
+    if (!res.ok) return showToast("工单已移除或需要重新登录");
+    const {item,simulation}=await res.json();
+    if (simulation) return alert("模拟审批 · "+simulation.ticket+"\n"+simulation.note+"\n"+simulation.sha);
+    state.feedbackItems.push(item);
+  }
+  openFeedbackDetail(id);
+}
+const repairDetails=document.querySelector("#repair-panel details");
+repairDetails.ontoggle=()=>{if(repairDetails.open && state.isAdmin) repairCenter(openRepairTicket);};
 initFeedbackModule();
 initRewardDialogs();
 

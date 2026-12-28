@@ -18,6 +18,7 @@
         } catch (e) {}
       })();
     </script>
+    <link rel="stylesheet" href="styles/repair.css" />
     <link rel="stylesheet" href="styles/main.css?v=20261227fast" />
   </head>
   <body>
@@ -653,6 +654,9 @@
         </div>
 
         <div class="board-modal__body">
+          <section class="video-tool" id="repair-panel" hidden>
+            <details><summary>AI 自动修复</summary><div class="repair" id="repair-center"></div></details>
+          </section>
           <section class="video-tool" id="developer-video-tool" hidden aria-labelledby="video-tool-title">
             <details id="developer-video-details">
               <summary id="video-tool-title">视频解析与下载</summary>
@@ -1079,7 +1083,7 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite" data-visible="false"></div>
 
-    <script type="module" src="app.js?v=20261227fast"></script>
+    <script type="module" src="app.js?v=20261228repair"></script>
   </body>
 </html>
 

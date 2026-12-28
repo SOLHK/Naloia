@@ -12,6 +12,7 @@ import {
 import { cleanupExpiredAttachments, handleAdminAuth, handleUserAuth, handleFeedbackApi } from "./feedback.js";
 
 import { handleVideoApi } from "./video.js";
+import { maintain, repairApi } from "./repair.js";
 
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9._+-]+$/;
 const NUMERIC_ID_RE = /^[0-9]+$/;
@@ -532,6 +533,7 @@ export async function handleArtifactDownloadProxy(request, env, ctx = null, fetc
 
 export default {
   async scheduled(controller, env) {
+    if (controller.cron === "*/5 * * * *") return maintain(env);
     const { cleaned } = await cleanupExpiredAttachments(env, controller.scheduledTime);
     console.log(`Expired feedback attachments cleared from ${cleaned} ticket(s)`);
   },
@@ -539,6 +541,7 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
+    if (/^\/api\/(dot|ai-admin|ai-bot)\//.test(url.pathname)) return repairApi(request,env);
     if (url.pathname === "/api/releases") {
       if (request.method !== "GET") {
         return jsonResponse({ error: "Method not allowed" }, 405);

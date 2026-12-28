@@ -1,0 +1,17 @@
+.repair { display:grid; gap:14px; min-width:0; padding-top:14px; font-size:var(--text-sm); overflow-wrap:anywhere; }
+.repair .row { display:flex; flex-wrap:wrap; align-items:center; gap:9px 14px; min-width:0; }
+.repair article { display:grid; gap:10px; border-top:1px solid var(--border-default); padding:16px 0 4px; min-width:0; }
+.repair article strong { color:var(--accent); }
+.repair label { display:flex; align-items:center; gap:7px; min-height:36px; flex-wrap:wrap; }
+.repair small,.repair time { color:var(--fg-secondary); font-size:var(--text-xs); }
+.repair a { color:var(--accent); text-decoration:underline; }
+.repair input[type=checkbox] { width:17px; height:17px; accent-color:var(--accent); }
+.repair select,.repair input:not([type=checkbox]),.repair textarea { border:1px solid var(--border-default); padding:8px; border-radius:10px; background:var(--bg-layer-1); color:inherit; min-width:0; max-width:100%; }
+.repair textarea { width:100%; min-height:165px; }
+.repair pre { white-space:pre-wrap; font-size:13px; overflow-wrap:anywhere; }
+.repair .btn { min-height:38px; white-space:normal; }
+.repair .message { color:var(--fg-secondary); }
+.repair .message:empty { display:none; }
+#dot { max-width:760px; padding:32px 18px; margin:auto; }
+#dot h1 { font-size:24px; }
+@media (max-width:540px) { .repair .btn { min-height:44px; } .repair .row { gap:7px 10px; } }

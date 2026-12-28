@@ -465,7 +465,7 @@ function feedbackStatus(value, fallback = "") {
   return STATUS_ALIASES.get(String(value ?? "").trim() || String(fallback).trim()) || "pending";
 }
 
-function serializeFeedbackRow(row, currentUserId = "", includeTrackingCode = false) {
+export function serializeFeedbackRow(row, currentUserId = "", includeTrackingCode = false) {
   const attachments = parseStoredJson(row.attachments_json, []);
   const isMine = Boolean(currentUserId && row.user_id && row.user_id === currentUserId);
   const hasUpdate = Boolean(
