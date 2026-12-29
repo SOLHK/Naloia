@@ -9,7 +9,7 @@ const base="a".repeat(40),sha="b".repeat(40);
 const report={sha,base,version:"3.4.5",action:"build",cause:"边界计算错误",plan:"修正取整",tests:"宽度 320 旧版失败，新版通过",verified:true,reproduced:true,risk:"low"};
 async function context() {
   const sql=new DatabaseSync(":memory:");
-  for(const name of ["0001_feedback","0002_user_accounts","0003_repair"])
+  for(const name of ["0001_feedback","0002_user_accounts","0003_repair","0004_dot_sessions"])
     sql.exec(readFileSync(new URL("../migrations/"+name+".sql",import.meta.url),"utf8"));
   const env={ADMIN_PASSWORD:"local",DOT_TOKEN:"d".repeat(48),AI_BOT_TOKEN:"b".repeat(48),AI_TEST_TOKEN:"fake",
     DB:{prepare(query){
@@ -40,7 +40,11 @@ async function context() {
   const path="dot/jobs/"+j.id;
   const get=()=>api(path).then(d=>d.job);
   const claim=async()=>api(path+"/claim",{rev:(await get()).rev});
-  const send=async(data)=>{const c=await claim();return api(path+"/report",{...data,rev:c.job.rev,lease:c.lease});};
+  const send=async(data)=>{
+    const c=await claim();
+    const run=await api(path+"/dispatch",{...c.policy,thread:"test-run-"+c.job.runs,rev:c.job.rev,lease:c.lease});
+    return api(path+"/report",{...data,rev:run.rev,lease:c.lease});
+  };
   return {env,api,sql,j,path,item,get,claim,send};
 }
 
@@ -59,7 +63,7 @@ function github(conclusion="success") {
     if(p.includes("/git/"))return Response.json({object:{sha:p.endsWith("/test")?current:sha}});
     if(p.includes("/compare/"))return Response.json({status:"ahead",merge_base_commit:{sha:base},total_commits:1,
       commits:[{sha,commit:{message:"fix layout"}}],
-      files:["src/Layout.m","tests/layout.m","control"].map(filename=>({filename,patch:filename==="control"?"+Version: 3.4.5":"+round(width)",changes:2}))});
+      files:["src/Layout.m","tests/layout.m","control"].map(filename=>({filename,patch:filename==="control"?"-Version: 3.4.4\n+Version: 3.4.5":"+round(width)",changes:2}))});
     if(p.includes("/releases/"))return Response.json({prerelease:true,assets:["arm64","arm64e"].map(arch=>({name:"Dye_3.4.5_"+arch+".dylib",size:99,state:"uploaded"}))});
     return Response.json({workflow_runs:[{status:"completed",conclusion,id:123,event:"push",path:".github/workflows/build.yml",
       head_sha:sha,head_branch:u.searchParams.get("branch"),head_repository:{full_name:"SOLHK/DYe"}}]});
@@ -80,7 +84,10 @@ test("bug intake, exclusive lease, exact SHA approval, simulated CI and private 
   assert.deepEqual(responses.map(r=>r.status).sort(),[200,409]);
   const {lease,job}=await responses.find(r=>r.ok).json();
   await api(path+"/report",{rev:job.rev,lease:"wrong",...report},409);
-  await api(path+"/report",{rev:job.rev,lease,...report,risk:"medium"});
+  await api(path+"/report",{rev:job.rev,lease,...report},409);
+  await api(path+"/dispatch",{rev:job.rev,lease,thread:"cloud-test",model:"gpt-6.3-astra",effort:"low"},400);
+  const run=await api(path+"/dispatch",{rev:job.rev,lease,thread:"cloud-test",model:"gpt-6.3-astra",effort:"high"});
+  await api(path+"/report",{rev:run.rev,lease,...report,risk:"medium"});
   const gh=github();
   await maintain(env,gh.fetch);
   assert.equal((await get()).state,"review");
@@ -132,4 +139,74 @@ test("verified low-risk fix can fast forward only test; Dot cannot approve or gr
   await maintain(env,gh.fetch);
   assert.equal((await get()).state,"publishing");
   assert.deepEqual(gh.writes,[sha]);
+});
+
+test("paired browser is origin-bound, single-use and revocable; paused simulation cannot touch feedback",async()=>{
+  const {env,api,sql}=await context();
+  sql.exec("UPDATE ai_settings SET enabled=0,plugins='[]'");
+  const origin="https://naloia.com";
+  async function call(path,cookie="",data,code=200,from=origin) {
+    const r=await worker.fetch(new Request(origin+"/api/dot/"+path,{method:data?"POST":"GET",
+      headers:{cookie,origin:from,"content-type":"application/json"},body:data?JSON.stringify(data):undefined}),env);
+    assert.equal(r.status,code,path);
+    return {out:await r.json(),cookie:r.headers.get("set-cookie")?.split(";")[0]};
+  }
+  await call("status","",null,401);
+  const pair=await call("pair","",{});
+  await call("activate",pair.cookie,{},403);
+  await api("dot/approve-device",pair.out);
+  const {cookie}=await call("activate",pair.cookie,{});
+  await call("activate",pair.cookie,{},403);
+  await call("scan",cookie,{},401,"https://evil.example");
+  assert.equal((await call("scan",cookie,{})).out.created,0);
+  await call("jobs",cookie,null,423);
+  await call("simulations/create",cookie,{},403);
+  const {batch}=await api("dot/simulations/create",{});
+  const sim=async (op,rev,extra={},status=200)=>(await call("simulations/"+op,cookie,{rev,batch,...extra},status)).out;
+  assert.equal((await sim("claim",1)).items.length,4);
+  await sim("claim",1,{},409);
+  await api("dot/simulations/dispatch",{batch,rev:2},409);
+  await sim("dispatch",2);
+  const orig=globalThis.fetch;
+  let reads=0;
+  try {
+    globalThis.fetch=async(url,init)=>{
+      assert.match(url,/^https:\/\/api.github.com\/repos\/SOLHK\/(DYe|Honggo|WeChatStyle|FanqieX)\/git\/ref\/heads\/test$/);
+      assert.equal(init.method,undefined);
+      reads++;
+      return Response.json({object:{sha}});
+    };
+    const heads={dye:sha,honggo:sha,fanqiex:sha,wechatstyle:sha};
+    await sim("report",3,{heads:{...heads,dye:base}},409);
+    const done=await sim("report",3,{heads});
+    assert.ok(done.items.every(j=>j.state==="simulation_done" && j.sha===sha));
+    assert.equal(reads,8);
+    await sim("report",3,{heads},409);
+  } finally {globalThis.fetch=orig;}
+  assert.equal(sql.prepare("SELECT count(*) n FROM feedback_items").get().n,2);
+  assert.equal(sql.prepare("SELECT enabled FROM ai_settings").get().enabled,0);
+  assert.equal((await api("ai-bot/next",{})).job,null);
+  await call("logout",cookie,{});
+  await call("status",cookie,null,401);
+});
+
+test("downgrade, unchanged version and Honggo overflow never reach test",async()=>{
+  const {inspectBuild}=await import("../src/repair-github.js");
+  for(const [plugin,old,version] of [["dye","3.4.5","3.4.5"],["fanqiex","2.2.0","2.1.9"],
+      ["honggo","2.0.9","2.0.10"],["wechatstyle","1.9.0","1.8.9"]]){
+    const project={dye:"DYe",fanqiex:"FanqieX",wechatstyle:"WeChatStyle",honggo:"Honggo"}[plugin];
+    const workflow={dye:"build",fanqiex:"verify",wechatstyle:"build-dylib",honggo:"ios"}[plugin];
+    const identity={fanqiex:"VERSION",honggo:"src/HonggoVersion.h"}[plugin]||"control";
+    const line=v=>plugin==="honggo"?'#define HG_PLUGIN_VERSION @"'+v+'"':plugin==="fanqiex"?v:"Version: "+v;
+    const request=async(url,init)=>{
+      assert.equal(init.method,"GET");
+      if(url.includes("/git/")) return Response.json({object:{sha:url.endsWith("/heads/test")?base:sha}});
+      if(url.includes("/compare/")) return Response.json({status:"ahead",merge_base_commit:{sha:base},total_commits:1,
+        commits:[{sha,commit:{message:"fix"}}],files:[{filename:identity,patch:"-"+line(old)+"\n+"+line(version)}]});
+      return Response.json({workflow_runs:[{head_repository:{full_name:"SOLHK/"+project},head_sha:sha,
+        head_branch:"ai/test",event:"push",path:".github/workflows/"+workflow+".yml",status:"completed",conclusion:"success"}]});
+    };
+    const res=await inspectBuild({}, {plugin,branch:"ai/test",base,sha,report:JSON.stringify({...report,version})},request);
+    assert.match(res.note,/版本必须递增/);
+  }
 });

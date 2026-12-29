@@ -45,7 +45,7 @@ export async function repairCenter(openTicket,filter="",cursor="") {
       headers:{"content-type":"application/json",...(token&&{authorization:"Bearer "+token})},
       body:data?JSON.stringify(data):undefined});
     const response=await r.json();
-    if(!r.ok) throw Error(response.error||"请求失败");
+    if(!r.ok) throw Object.assign(Error(response.error||"请求失败"),{status:r.status});
     return response;
   }
   function button(parent,text,fn,primary=false) {
@@ -63,7 +63,14 @@ export async function repairCenter(openTicket,filter="",cursor="") {
   let cfg;
   try { cfg=await api("status"); }
   catch(e) {
-    if(dot) {
+    if(dot && e.status===401) {
+      const pairing=node("div","","repair");
+      button(body,"申请浏览器配对",async()=>{
+        const {fingerprint}=await api("pair",{});
+        pairing.replaceChildren(node("strong","设备标识 "+fingerprint),node("small","请在 10 分钟内核对设备标识。配对授权仅对当前浏览器有效。"));
+        button(pairing,"完成配对",async()=>{await api("activate",{});await refresh();},true);
+      },true);
+      body.append(pairing);
       const key=field(body,"专用密钥（由所有者输入）","password","");
       key.autocomplete="off";
       button(body,"连接巡检工作台",async()=>{const token=key.value;key.value="";await api("login",{},token);await refresh();},true);
@@ -98,7 +105,41 @@ export async function repairCenter(openTicket,filter="",cursor="") {
     root.querySelector(".message").textContent=res.enabled?"新增任务 "+res.created:"总开关已关闭，本次未建任务";
   },dot);
   button(tools,"刷新",refresh);
-  if(dot && !cfg.enabled) return;
+  body.append(node("small","修复要求 · "+cfg.policy.model+" / "+cfg.policy.effort+" · 须升级版本并同步更新日志"));
+  if(dot) {
+    button(tools,"退出登录",async()=>{await api("logout",{});await refresh();});
+    body.append(node("small","会话到期 "+time(cfg.expires)));
+  }
+  if(dot && !cfg.enabled) {
+    let data;
+    try {data=await api("simulations");}
+    catch(e){message.textContent=e.message;return;}
+    const {batch,items}=data;
+    if(!items.length) return;
+    const first=items[0],card=node("article");
+    const done=first.state==="simulation_done";
+    const step={sim_queued:"待领取",sim_claimed:"待委派",sim_running:"等待云端结果",simulation_done:"四仓基线已核对"};
+    card.append(node("strong","模拟工单 · "+step[first.state]),
+      node("small","仅核对 test 分支，不读取真实反馈、不改代码、不构建或发布。"));
+    for(const j of items) card.append(node("p",j.repo+" · "+j.workflow+" "+j.sha));
+    body.append(card);
+    if(done) return;
+    const submit=async(op,extra={})=>{await api("simulations/"+op,{batch,rev:first.rev,...extra});await refresh();};
+    if(!first.expires || first.expires*1000<=Date.now()) {
+      button(card,"领取四个模拟工单",()=>submit("claim"),true);
+    } else if(!first.mine) card.append(node("p","其他会话已领取，租约到期 "+time(first.expires)));
+    else {
+      card.append(node("pre","请用 Codex Cloud 只读核对以上四仓 test 的最新完整 SHA 和 ai/* 工作流，禁止写入或构建。仅返回 JSON，键为 dye、fanqiex、honggo、wechatstyle，值为对应的 40 位 SHA。"));
+      if(first.state==="sim_claimed") button(card,"登记已委派",()=>submit("dispatch"),true);
+      else {
+        const input=node("textarea");
+        input.setAttribute("aria-label","四仓 SHA JSON");
+        card.append(input);
+        button(card,"提交并核对四仓",()=>submit("report",{heads:JSON.parse(input.value)}),true);
+      }
+    }
+    return;
+  }
   const state=select(tools,{"":"全部状态",...labels},filter);
   state.onchange=()=>repairCenter(openTicket,state.value);
   let jobs;
@@ -148,21 +189,29 @@ export async function repairCenter(openTicket,filter="",cursor="") {
       if(j.state==="fixed") button(actions,"申请回滚",()=>confirm("建立反向提交审批，保留原历史？")&&update("rollback"));
     } else if(j.state==="queued") {
       button(actions,"领取",async()=>{
-        const data=await api(path+"/claim",{rev:j.rev});
-        sessionStorage.setItem(path,data.lease);
+        await api(path+"/claim",{rev:j.rev});
         await refresh();
       },true);
-    } else if(["analyzing","repairing"].includes(j.state) && sessionStorage.getItem(path)) {
-      const lease=sessionStorage.getItem(path);
+    } else if(["analyzing","repairing"].includes(j.state) && j.mine) {
       card.append(node("p",j.repo+" · "+j.branch+" · 到期 "+time(j.expires)));
-      if(j.state==="analyzing") button(actions,"开始修复",()=>update("progress",{lease,note:"已开始定位修复"}));
+      if(r.run!==j.runs) {
+        card.append(node("pre","由 Dot 原生委派 Codex Cloud，须明确选择 "+cfg.policy.model+"、推理 high。无法确认时交回审批，禁止降级。以 "+j.repo+" 最新 test 为基线，仅推 "+j.branch+"。先复现并做行为回归。升级三段版本并同步更新日志，Honggo 逢十进位。禁止修改 main、test 或发布。"));
+        const thread=field(card,"Codex 线程 ID","text","");
+        const verified=field(card,"已确认云端模型和推理档位","checkbox",false);
+        button(card,"登记云端修复",()=>{
+          if(!verified.checked) throw Error("请先核对云端模型和推理档位");
+          return update("dispatch",{thread:thread.value.trim(),...cfg.policy,note:"已委派 Codex Cloud"});
+        });
+      } else {
+        card.append(node("p","Codex 线程 "+r.thread));
+        button(actions,"同步处理中",()=>update("progress",{note:"云端任务进行中"}));
+      }
       const report=node("textarea");
       report.setAttribute("aria-label","修复报告 JSON");
       report.value=JSON.stringify({action:"review",sha:"",base:"",version:"",cause:"",plan:"",tests:"",risk:"unknown",reproduced:false,verified:false,note:""},null,2);
       card.append(report);
       button(card,"提交修复报告",async()=>{
-        await update("report",{...JSON.parse(report.value),lease});
-        sessionStorage.removeItem(path);
+        await update("report",JSON.parse(report.value));
       },true);
     }
     body.append(card);

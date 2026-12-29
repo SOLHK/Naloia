@@ -1,6 +1,6 @@
 import { PLUGINS, buildArtifactDownloadPath } from "./plugins.js";
 
-const flows = { dye:"build.yml", fanqiex:"verify.yml", honggo:"ios.yml", wechatstyle:"build-dylib.yml" };
+export const flows = { dye:"build.yml", fanqiex:"verify.yml", honggo:"ios.yml", wechatstyle:"build-dylib.yml" };
 export const repo = plugin => PLUGINS.find(p => p.id === plugin)?.repo;
 const tags = {dye:v=>"Dye_"+v, honggo:v=>"test-v"+v, fanqiex:v=>"v"+v+"-test"};
 
@@ -75,8 +75,21 @@ export async function inspectBuild(env, job, request = fetch) {
     return review("缺少复现、根因或验证证据");
   const identity={dye:"control",wechatstyle:"control",honggo:"src/HonggoVersion.h",fanqiex:"VERSION"}[job.plugin];
   const versionFile=files.find(f=>f.filename===identity);
-  if (!versionFile?.patch.split("\n").some(l=>l.startsWith("+") && l.includes(version)))
-    return review("提交未包含对应版本号变更，禁止覆盖旧包");
+  const pattern={
+    dye:/^Version:\s*(\d+\.\d+\.\d+)$/,
+    wechatstyle:/^Version:\s*(\d+\.\d+\.\d+)$/,
+    honggo:/^#define\s+HG_PLUGIN_VERSION\s+@"(\d+\.\d+\.\d+)"$/,
+    fanqiex:/^(\d+\.\d+\.\d+)$/
+  }[job.plugin];
+  const versions=prefix=>(versionFile?.patch||"").split("\n").filter(l=>l.startsWith(prefix))
+    .map(l=>l.slice(1).trim().match(pattern)?.[1]).filter(Boolean);
+  const old=versions("-"), added=versions("+");
+  if(old.length!==1 || added.length!==1 || added[0]!==version || !/^(0|[1-9]\d{0,5})(\.(0|[1-9]\d{0,5})){2}$/.test(version))
+    return review("需核对版本文件中的新旧版本");
+  const before=old[0].split(".").map(Number), after=version.split(".").map(Number);
+  const index=after.findIndex((n,i)=>n!==before[i]);
+  if(index<0 || after[index]<before[index] || (job.plugin==="honggo" && (after[1]>9 || after[2]>9)))
+    return review("版本必须递增，Honggo 须逢十进位");
   const risky = report.revertOf || job.failures>=3 || report.risk!=="low" || files.length>8 ||
     files.reduce((s,f)=>s+f.changes,0)>240 || files.some(f=>/auth|permission|privilege|credential|security|login|password|migrat|sqlite|keychain|entitlement|权限|鉴权|数据库/i.test(f.filename+"\n"+f.patch)) ||
     !files.some(f=>f.filename.startsWith("tests/"));

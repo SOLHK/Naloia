@@ -1,7 +1,10 @@
+import { dotSession, sessionLease } from "./dot-session.js";
+import { simulate } from "./dot-simulation.js";
 import { isAdminRequest, serializeFeedbackRow } from "./feedback.js";
 import { ATTACHMENT_RETENTION_MS } from "../public/feedback-status.js";
 import { inspectBuild, repo } from "./repair-github.js";
 
+const policy={model:"gpt-6.3-astra",effort:"high",bumpVersion:true};
 const clock = () => Math.floor(Date.now()/1000);
 const random = () => crypto.randomUUID().replaceAll("-","");
 const headers = {"cache-control":"private, no-store","x-content-type-options":"nosniff","referrer-policy":"no-referrer"};
@@ -24,6 +27,7 @@ const safe = (s,n=600) => String(s??"").slice(0,n)
   .replace(/(?:authorization|password|cookie|token|bearer|secret|api[_-]?key|账号|密码|手机号|微信号|邮箱)["'\s:=：]+[^\r\n]+/gi,"[隐藏]");
 const summary = j => {
   const {lease,source,notified,sends,check_errors,...rest}=j;
+  rest.actor=j.actor.split(":")[0];
   return {...rest,report:JSON.parse(j.report),repo:repo(j.plugin)};
 };
 function ticket(f,detail=false) {
@@ -130,7 +134,7 @@ async function media(env,f,j,index) {
   return new Response(obj.body,{headers:{...headers,"content-type":a.mime,"content-security-policy":"sandbox; default-src 'none'"}});
 }
 async function authorized(value,expected) {
-  if (!expected || !value || expected.length<32) return false;
+  if (!expected || typeof value!=="string" || !value || expected.length<32) return false;
   const hash=s=>crypto.subtle.digest("SHA-256",new TextEncoder().encode(s));
   const [a,b]=await Promise.all([hash(value),hash(expected)]);
   const right=new Uint8Array(b);
@@ -165,18 +169,17 @@ async function route(req,env) {
   const admin=area==="ai-admin", bot=area==="ai-bot", dot=area==="dot";
   if (admin) {
     if (!await isAdminRequest(req,env) || (post && req.headers.get("origin")!==url.origin)) fail(403,"需要开发者身份");
-  } else if (dot && !token && env.DOT_TOKEN) {
-    const cookie = req.headers.get("cookie")?.match(/(?:^|; )dot_session=(\d+)\.([a-f0-9]{64})(?:;|$)/);
-    if (!cookie || Number(cookie[1])<clock() || (post && req.headers.get("origin")!==url.origin) ||
-        !await authorized(cookie[2],await sign(env.DOT_TOKEN,cookie[1]))) fail(401,"会话已过期");
-  } else if (!await authorized(token,bot?env.AI_BOT_TOKEN:env.DOT_TOKEN)) fail(401,"未授权");
-  if(dot && token && post && op==="login") {
-    const exp=clock()+2592000;
-    return Response.json({ok:true},{headers:{...headers,
-      "set-cookie":"dot_session="+exp+"."+await sign(token,String(exp))+"; Secure; HttpOnly; SameSite=Strict; Path=/api/dot/; Max-Age=2592000"}});
+  } else if (bot || token) {
+    if (!await authorized(token,bot?env.AI_BOT_TOKEN:env.DOT_TOKEN)) fail(401,"未授权");
   }
   const b=post ? await req.json().catch(()=>null) : {};
   if (!b || typeof b!=="object" || Array.isArray(b) || JSON.stringify(b).length>12000) fail(400,"参数无效");
+  let session,expires;
+  if(dot) {
+    const auth=await dotSession(req,env,op,b,!!token,headers,fail);
+    if(auth instanceof Response) return auth;
+    ({session,expires}=auth);
+  }
   if (bot && op==="next" && post) {
     const job=await one(db,`UPDATE ai_jobs SET notified=unixepoch()+600,sends=sends+1 WHERE id=(
       SELECT id FROM ai_jobs WHERE state='review' AND notified<unixepoch() AND sends<3 ORDER BY updated LIMIT 1)
@@ -199,7 +202,7 @@ async function route(req,env) {
   }
   if(bot) fail(403,"范围受限");
   const cfg=await settings(db);
-  if (!post && op==="status") return json({...cfg,used:(await one(db,usage.replace("count(*)","count(*) AS n"))).n,canMerge:!!env.AI_TEST_TOKEN});
+  if (!post && op==="status") return json({...cfg,policy,expires,used:(await one(db,usage.replace("count(*)","count(*) AS n"))).n,canMerge:!!env.AI_TEST_TOKEN});
   if (admin && post && op==="settings") {
     if(typeof b.enabled!=="boolean" || !Array.isArray(b.plugins) || !b.plugins.every(p=>repo(p)) ||
        ![15,30,60,120,360,720,1440].includes(b.minutes) || !Number.isInteger(b.daily) || b.daily<0 || b.daily>50 ||
@@ -212,6 +215,11 @@ async function route(req,env) {
   if (post && op==="scan") {
     if(dot) await db.prepare("UPDATE ai_settings SET last_dot=unixepoch()").run();
     return json({enabled:!!cfg.enabled,created:await scan(env,admin)});
+  }
+  if(dot && op==="simulations") {
+    if(cfg.enabled) fail(423,"仅在自动修复关闭时允许模拟");
+    if(post!==!!id || sub) fail(405,"方法不可用");
+    return json(await simulate(env,id,b,session,fail));
   }
   if(dot && !cfg.enabled) fail(423,"自动修复已暂停");
   const limit=Number(url.searchParams.get("limit")||20);
@@ -245,7 +253,11 @@ async function route(req,env) {
     const rows=await all(db,`SELECT * FROM ai_jobs WHERE (?='' OR state=?) AND id>? AND
       (? OR plugin IN (SELECT value FROM json_each(?))) AND ticket NOT LIKE 'simulation_%' ORDER BY id LIMIT ?`,
       state,state,cursor,+admin,JSON.stringify(cfg.plugins),limit);
-    return json({items:rows.map(summary),cursor:rows.at(-1)?.id||cursor});
+    const items=rows.map(summary);
+    if(session) for(const [i,j] of rows.entries()) {
+      if(j.lease && j.expires>clock()) items[i].mine=await authorized(j.lease,await sessionLease(env,session,j.id,j.runs));
+    }
+    return json({items,cursor:rows.at(-1)?.id||cursor});
   }
   if(op!=="jobs" || !id) fail(404,"未找到");
   const j=await one(db,"SELECT * FROM ai_jobs WHERE id=?",id);
@@ -268,34 +280,41 @@ async function route(req,env) {
   }
   if(!active(f,j) || j.source!==f.updated_at) conflict();
   if(sub==="claim" && j.state==="queued") {
-    const lease=random();
+    const lease=session ? await sessionLease(env,session,j.id,j.runs+1) : random();
     const next=await change(db,j,{state:"analyzing",lease,expires:clock()+3600,runs:j.runs+1,branch:"ai/"+j.id+"-"+(j.runs+1),
-      sha:"",base:"",decision:""},"claim",`(${usage})<(SELECT daily FROM ai_settings WHERE enabled=1 AND rev=?)`,[cfg.rev]);
-    return json({job:summary(next),lease});
+      sha:"",base:"",decision:""},"claim",`(${usage})<(SELECT daily FROM ai_settings WHERE enabled=1 AND rev=?) AND EXISTS(SELECT 1 FROM feedback_items WHERE id=? AND updated_at=?)`,[cfg.rev,j.ticket,j.source]);
+    return json({job:summary(next),policy,...(session ? {} : {lease})});
   }
-  if(!["analyzing","repairing"].includes(j.state) || j.expires<=clock() || !await authorized(b.lease,j.lease)) conflict();
-  if(sub==="progress" && j.state==="analyzing")
-    return json(summary(await change(db,j,{state:"repairing",note:safe(b.note),expires:clock()+3600},"dot")));
+  if(!["analyzing","repairing"].includes(j.state) || j.expires<=clock() || !await authorized(session ? await sessionLease(env,session,j.id,j.runs) : b.lease,j.lease)) conflict();
+  const current="expires>unixepoch() AND EXISTS(SELECT 1 FROM ai_settings WHERE enabled=1 AND rev=?) AND EXISTS(SELECT 1 FROM feedback_items WHERE id=? AND updated_at=?)";
+  const params=[cfg.rev,j.ticket,j.source];
+  if(sub==="progress" || sub==="dispatch") {
+    const report=JSON.parse(j.report);
+    if(sub==="dispatch") {
+      if(report.run===j.runs || typeof b.thread!=="string" || !/^[a-zA-Z0-9_-]{8,100}$/.test(b.thread)) fail(409,"需要本次 Codex 线程 ID");
+      if(b.model!==policy.model || b.effort!==policy.effort) fail(400,"仅允许 GPT-6.3 Astra 高推理");
+      Object.assign(report,{thread:b.thread,run:j.runs,...policy});
+    }
+    return json(summary(await change(db,j,{state:"repairing",note:safe(b.note),expires:clock()+3600,
+      report:JSON.stringify(report)},"dot",current,params)));
+  }
   if(sub==="report") {
     if (!["build","review","failed"].includes(b.action)) fail(400,"结果类别无效");
-    const report={revertOf:JSON.parse(j.report).revertOf,cause:safe(b.cause),plan:safe(b.plan),tests:safe(b.tests),risk:safe(b.risk,100),
+    const previous=JSON.parse(j.report);
+    const dispatched=previous.run===j.runs && previous.model===policy.model && previous.effort===policy.effort;
+    if(b.action==="build" && !dispatched) fail(409,"请先登记指定模型的 Codex 线程");
+    const report={revertOf:previous.revertOf,...(dispatched && {thread:previous.thread,...policy}),cause:safe(b.cause),plan:safe(b.plan),tests:safe(b.tests),risk:safe(b.risk,100),
       reproduced:b.reproduced===true,verified:b.verified===true,version:safe(b.version,40)};
     const commit=/^[0-9a-f]{40}$/;
     const hasCode=commit.test(b.sha) && commit.test(b.base) && /^\d+\.\d+\.\d+$/.test(report.version);
     if(b.action==="build" && !hasCode) fail(400,"需要版本号、基线和提交 SHA");
     const state=b.action==="failed" && j.runs<3 ? "failed" : b.action==="build"?"building":"review";
     const patch={state,note:safe(b.note),report:JSON.stringify(report),sha:hasCode?b.sha:"",base:hasCode?b.base:"",lease:"",expires:0};
-    return json(summary(await change(db,j,patch,"dot")));
+    return json(summary(await change(db,j,patch,"dot",current,params)));
   }
   fail(404,"未找到");
 }
 export async function repairApi(req,env) {
   try { return await route(req,env); }
   catch (e) { return e instanceof Response ? e : json({error:"服务暂不可用"},503); }
-}
-async function sign(secret,exp) {
-  const bytes=new TextEncoder();
-  const key=await crypto.subtle.importKey("raw",bytes.encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
-  const sig=await crypto.subtle.sign("HMAC",key,bytes.encode("dot-v1:"+exp));
-  return Array.from(new Uint8Array(sig),x=>x.toString(16).padStart(2,"0")).join("");
 }
