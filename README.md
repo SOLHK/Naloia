@@ -23,10 +23,12 @@ Naloia iOS 插件官方发布站，托管于 Cloudflare Workers（Static Assets 
   - `GET /download/:plugin/:tag/:filename`：严格白名单校验并流式代理 Release 安装包下载。
   - `GET /download-artifact/:plugin/:artifactId/:filename`：配置只读 `GITHUB_TOKEN` Secret（含 `actions:read`）后，支持直接代理下载 `test` 分支最新 Actions 产物（如 `WeChatStyle 1.8.0`）。
 
+- 红果短剧插件的更新日志只展示对应版本的中文改动，省略构建说明和提交编号。
+
 - **反馈与功能需求看板**（[src/feedback.js](src/feedback.js)、[migrations/0001_feedback.sql](migrations/0001_feedback.sql)）：
   - 普通用户免登录即可提交 **Bug 反馈**（支持拖拽上传截图、MP4/MOV 录屏视频、`.log`/`.ips`/`.crash`/`.zip` 日志，单个 ≤ 25 MB，最多 6 个）或 **功能需求**。
   - 开发者可在详情中将反馈设为待确认、待补充、已确认、开发中、待发布、已完成、驳回或已关闭。历史状态与处理记录在读取和筛选时自动归并。
-  - 开发者工作台优先显示最早提交的未结案反馈，满 3 天显示已提交天数。已完成、驳回和已关闭的反馈按提交时间从新到旧排在后面。工作台每页显示 100 条，审核和补传附件不会刷新排名。普通用户仍按最近更新查看进展。
+  - 开发者工作台依次显示待确认、待补充、其他处理中（已确认、开发中、待发布）的反馈，各组内最早提交的优先，满 3 天显示已提交天数。已完成、驳回和已关闭的反馈按提交时间从新到旧排在后面。工作台每页显示 100 条，修改备注和补传附件不会刷新排名。普通用户仍按最近更新查看进展。
   - 已完成的反馈向所有访客展示标题、分类、插件和进度。原始正文、附件、联系方式和处理记录仍按工单权限访问。
   - 附件接口 `GET /api/feedback/media/*` 原生支持 HTTP Range（`206 Partial Content`），iOS Safari / 桌面浏览器可直接流畅播放上传的视频录屏。
   - Cloudflare Cron 每天 19:00 UTC 清理提交超过 10 天的工单附件。工单文字和处理记录会保留，开发者也可在工作台二次确认后手动清理。

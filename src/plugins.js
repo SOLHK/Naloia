@@ -58,7 +58,7 @@ export const PLUGINS = [
         prerelease: true,
         channel: "test",
         htmlUrl: "https://github.com/SOLHK/Honggo/releases/tag/v1.7.1-test",
-        body: "基于 test 分支自动构建的 1.7.1 测试版，针对 iOS 27.2 持续优化液态玻璃渲染、外观定制与播放页交互。",
+        body: "修复开启拦截后，首页和剧集播放页右侧仍出现福利红包、金币倒计时悬浮挂件的问题。",
         assets: [
           { name: "Honggo-1.7.1.dylib", size: 2110000 }
         ]
@@ -70,7 +70,7 @@ export const PLUGINS = [
         prerelease: false,
         channel: "stable",
         htmlUrl: "https://github.com/SOLHK/Honggo/releases/tag/v1.6.2",
-        body: "保留横屏左滑进入全集与频道切换协调、iPad 横屏视频居中与进出全集过渡修正、画中画与后台场景隔离，以及评论排版、玻璃与广告适配。",
+        body: "优化横屏左滑进入全集与切换频道的手势。修复平板横屏视频居中和进出全集时的画面跳动，改善画中画和评论排版。",
         assets: [
           { name: "Honggo-1.6.2.dylib", size: 2095000 }
         ]
@@ -239,7 +239,16 @@ export function normalizeAssets(plugin, tag, rawAssets) {
     .sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name));
 }
 
+export function honggoReleaseNotes(body) {
+  // Honggo separates its changelog from build metadata with a horizontal rule.
+  const [changes] = body.split(/^---\s*$/m, 1);
+  return changes.split(/\r?\n/)
+    .filter(line => /\p{Script=Han}/u.test(line) && !/[A-Za-z]/.test(line))
+    .join("\n").trim() || "该版本暂未提供中文更新日志。";
+}
+
 export function normalizeRelease(plugin, raw) {
+  const body = typeof raw.body === "string" ? raw.body.trim() : "";
   const tag = raw.tag_name || raw.tag || "";
   const testFlag = isTestRelease(raw);
   return {
@@ -250,7 +259,7 @@ export function normalizeRelease(plugin, raw) {
     channel: testFlag ? "test" : "stable",
     sourceType: "release",
     htmlUrl: raw.html_url || raw.htmlUrl || `https://github.com/${plugin.repo}/releases/tag/${encodeURIComponent(tag)}`,
-    body: typeof raw.body === "string" ? raw.body.trim() : "",
+    body: plugin.id === "honggo" ? honggoReleaseNotes(body) : body,
     assets: normalizeAssets(plugin, tag, raw.assets)
   };
 }

@@ -184,7 +184,7 @@ async function createWorkbench() {
   return { add, request, env };
 }
 
-test("workbench reviews keep open tickets in submission order and move resolved tickets behind them", async () => {
+test("workbench reviews prioritize pending, then requested details, then work in progress", async () => {
   const { add, request, env } = await createWorkbench();
   add("oldest", 14, "needs_info");
   add("middle", 5);
@@ -193,12 +193,12 @@ test("workbench reviews keep open tickets in submission order and move resolved 
   add("duplicate", 12, "duplicate");
   add("declined", 20, "", "declined");
   const order = async () => (await request()).items.map(item => item.id);
-  const initial = ["oldest", "middle", "new", "done", "duplicate", "declined"];
+  const initial = ["middle", "new", "oldest", "done", "duplicate", "declined"];
   assert.deepEqual(await order(), initial);
   await request("/middle", { status: "in_progress", devNote: "正在排查" });
   await request("/new", { priority: "urgent" });
-  assert.deepEqual(await order(), initial);
-  assert.deepEqual((await request()).items.map(item => item.openDays), [14, 5, 0, undefined, undefined, undefined]);
+  assert.deepEqual(await order(), ["new", "oldest", "middle", "done", "duplicate", "declined"]);
+  assert.deepEqual((await request()).items.map(item => item.openDays), [0, 14, 5, undefined, undefined, undefined]);
 
   await request("/middle", { status: "completed" });
   await request("/oldest", { status: "rejected" });
@@ -206,11 +206,29 @@ test("workbench reviews keep open tickets in submission order and move resolved 
   assert.deepEqual(await order(), ["new", "done", "middle", "duplicate", "oldest", "declined"]);
   assert.deepEqual((await request("?status=completed")).items.map(item => item.id), ["done", "middle"]);
   await request("/oldest", { status: "confirmed" });
-  assert.deepEqual(await order(), ["oldest", "new", "done", "middle", "duplicate", "declined"]);
+  assert.deepEqual(await order(), ["new", "oldest", "done", "middle", "duplicate", "declined"]);
 
   const publicList = await (await handleFeedbackApi(new Request("https://straa.cn/api/feedback"), env)).json();
   assert.deepEqual(publicList.items.map(item => item.id), ["middle", "done"]);
   assert.ok(publicList.items.every(item => item.publicOnly && !("openDays" in item)));
+});
+
+test("older confirmed tickets stay below pending and need-info tickets even after replying", async () => {
+  const { add, request } = await createWorkbench();
+  add("reviewed", 20, "", "planned");
+  add("newer", 2, "待补充");
+  add("waiting", 3, "needs_info");
+  add("unseen", 1, "待审核");
+  add("first", 5);
+  const order = async () => (await request()).items.map(item => item.id);
+  const before = ["first", "unseen", "waiting", "newer", "reviewed"];
+  assert.deepEqual(await order(), before);
+  await request("/reviewed", { devNote: "已复现" });
+  assert.deepEqual(await order(), before);
+  await request("/first", { status: "confirmed" });
+  assert.deepEqual(await order(), ["unseen", "waiting", "newer", "reviewed", "first"]);
+  await request("/unseen", { status: "confirmed" });
+  assert.deepEqual(await order(), ["waiting", "newer", "reviewed", "first", "unseen"]);
 });
 
 test("workbench orders before the 100-item limit and pages tied submissions consistently", async () => {
@@ -226,7 +244,7 @@ test("workbench orders before the 100-item limit and pages tied submissions cons
   const second = await request("?page=2");
   assert.equal(second.page, 2);
   assert.equal(second.hasMore, false);
-  assert.deepEqual([...first.items, ...second.items].map(item => item.id), ["forgotten", ...ids, "done"]);
+  assert.deepEqual([...first.items, ...second.items].map(item => item.id), [...ids, "forgotten", "done"]);
   const pending = await request("?type=bug&plugin=dye&status=pending&page=1.5");
   assert.equal(pending.page, 1);
   assert.equal(pending.hasMore, false);

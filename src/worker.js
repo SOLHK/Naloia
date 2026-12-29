@@ -2,6 +2,7 @@ import {
   SITE,
   PLUGINS,
   normalizeRelease,
+  honggoReleaseNotes,
   selectChannelReleases,
   buildFallbackPluginData,
   buildPluginLinks,
@@ -205,6 +206,10 @@ async function fetchPluginReleases(plugin, env, fetchImpl = fetch) {
           }
         ]
       };
+      if (plugin.id === "honggo") {
+        const message = testBuild.commitMessage.replace(/^Honggo\s+[\d.]+\s*/i, "").replace(/(\s*\[[^\]]+\])+$/, "");
+        ciRelease.body = honggoReleaseNotes(message) + "\n\n解压下载的压缩包即可获得测试版插件。";
+      }
       releases.unshift(ciRelease);
       effectiveLatestTest = ciRelease;
     }
@@ -239,7 +244,7 @@ export async function handleReleasesApi(request, env, ctx, fetchImpl = fetch) {
   const url = new URL(request.url);
   const bypassCache = url.searchParams.get("refresh") === "1";
   const cache = typeof caches !== "undefined" ? caches.default : null;
-  const cacheKey = new Request(`${url.origin}/api/releases?v=2`, { method: "GET" });
+  const cacheKey = new Request(`${url.origin}/api/releases?v=3`, { method: "GET" });
 
   if (cache && !bypassCache) {
     const cached = await cache.match(cacheKey);

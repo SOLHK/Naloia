@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyAsset, isInstallableAsset, PLUGINS } from "../src/plugins.js";
+import { classifyAsset, isInstallableAsset, normalizeRelease, buildFallbackPluginData, PLUGINS } from "../src/plugins.js";
 import {
   handleReleasesApi,
   handleDownloadProxy,
@@ -26,6 +26,36 @@ test("classifyAsset distinguishes arm64, arm64e, generic dylib, and deb variants
   assert.equal(classifyAsset("Dye_2.0.3_arm64e-roothide.deb").kind, "roothide");
   assert.equal(classifyAsset("Dye_2.0.3_arm-rootful.deb").kind, "rootful");
   assert.equal(classifyAsset("FanqieX-2.0.3.framework.zip").kind, "framework");
+});
+
+test("Honggo shows Chinese release changes without build metadata or English fallback text", () => {
+  const honggo = PLUGINS.find(p => p.id === "honggo");
+  const body = "- 修复横屏标题。\r\nSource commit: abc\r\n- 调整按钮间距。\r\n\r\n---\r\n构建信息";
+  assert.equal(normalizeRelease(honggo, { body }).body, "- 修复横屏标题。\n- 调整按钮间距。");
+  assert.equal(normalizeRelease(honggo, { body: "Honggo testing build." }).body, "该版本暂未提供中文更新日志。");
+  assert.equal(normalizeRelease({ id: "dye" }, { body }).body, body);
+  for (const release of buildFallbackPluginData(honggo).releases) {
+    assert.doesNotMatch(release.body, /[A-Za-z]|暂未/);
+  }
+});
+
+test("Honggo test artifacts display the Chinese change without commit or CI boilerplate", async () => {
+  const mock = async url => {
+    if (!url.includes("SOLHK/Honggo/")) return new Response("", {status: 404});
+    if (url.includes("/releases")) return Response.json([{
+      tag_name: "v2.0.2", published_at: "2026-12-28T00:00:00Z", assets: [{name:"Honggo-2.0.2.dylib"}]
+    }]);
+    if (url.includes("/artifacts")) return Response.json({artifacts: [{id: 1, name: "Honggo-2.0.3"}]});
+    return Response.json({workflow_runs: [{
+      id: 123, updated_at: "2026-12-29T00:00:00Z",
+      head_commit: {message: "Honggo 2.0.3 修复横屏剧名下移 [fast-ci] [intel-ci]"}
+    }]});
+  };
+  const response = await handleReleasesApi(new Request("https://straa.cn/api/releases"), {GITHUB_TOKEN: "token"}, null, mock);
+  const {latest} = (await response.json()).plugins.find(plugin => plugin.id === "honggo");
+  assert.equal(latest.sourceType, "actions");
+  assert.match(latest.body, /修复横屏剧名下移/);
+  assert.doesNotMatch(latest.body, /[a-z]/i);
 });
 
 test("handleReleasesApi prioritizes test prereleases and exposes both latestTest and latestStable", async () => {
