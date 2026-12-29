@@ -1,3 +1,4 @@
+import { feedbackTime, localDeadline, loadFeedback } from "./feedback-view.js";
 import {
   ATTACHMENT_RETENTION_DAYS, ATTACHMENT_RETENTION_MS, ATTACHMENTS_EXPIRED_MESSAGE, FEEDBACK_STATUS_LABELS
 } from "./feedback-status.js";
@@ -82,13 +83,6 @@ const STATUS_FILTER = document.getElementById("feedback-status-filter");
 STATUS_FILTER.replaceChildren(...Object.entries({
   all: { label: "全部状态" }, ...STATUS_META
 }).map(([value, meta]) => el("option", { value, textContent: meta.label })));
-
-function feedbackTime(iso) {
-  return new Intl.DateTimeFormat("zh-CN", {
-    year: "numeric", month: "2-digit", day: "2-digit",
-    hour: "2-digit", minute: "2-digit", hourCycle: "h23"
-  }).format(new Date(iso));
-}
 
 const ICON_SVG = {
   fanqiex: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>`,
@@ -1148,11 +1142,12 @@ function openFeedbackBoard(scope = "all") {
   syncBodyOverlayLock();
   updateAdminButtonUI();
   updateUserAccountUI();
-  fetchFeedbackList();
+  const loading = fetchFeedbackList();
   requestAnimationFrame(() => {
     updateGenericSegmentIndicator("feedback-type-segmented", "feedback-type-indicator");
     if (!state.activeFeedbackId) dialog?.focus();
   });
+  return loading;
 }
 
 function closeFeedbackBoard() {
@@ -1454,10 +1449,22 @@ function renderFeedbackGrid() {
   );
 }
 
+function showFeedbackError(message) {
+  const grid = document.getElementById("feedback-grid");
+  grid?.replaceChildren(el("div", { className: "feedback-empty", role: "alert" }, [
+    el("span", { textContent: message }),
+    el("button", {
+      className: "btn btn--sm", type: "button", textContent: "重新加载",
+      onClick: () => fetchFeedbackList()
+    })
+  ]));
+}
+
 let feedbackRequestId = 0;
 
 async function fetchFeedbackList() {
   const requestId = ++feedbackRequestId;
+  let data;
   try {
     const params = new URLSearchParams();
     if (state.feedbackScope === "mine" && state.user && !state.isAdmin) params.set("scope", "mine");
@@ -1466,43 +1473,48 @@ async function fetchFeedbackList() {
     if (state.feedbackStatusFilter !== "all") params.set("status", state.feedbackStatusFilter);
 
     const qs = params.toString();
-    const res = await fetch(qs ? `/api/feedback?${qs}` : "/api/feedback", {
-      headers: { accept: "application/json" }
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
+    data = await loadFeedback(qs ? `/api/feedback?${qs}` : "/api/feedback");
+  } catch (error) {
+    if (requestId === feedbackRequestId) showFeedbackError(error.message);
+    return false;
+  }
 
-    if (requestId !== feedbackRequestId) return;
+  if (requestId !== feedbackRequestId) return false;
+  try {
     state.feedbackConfigured = Boolean(data.configured);
     state.feedbackStorage = data.storage || { db: false, r2: false, admin: false };
     state.isAdmin = Boolean(data.isAdmin);
     state.user = data.user || null;
     state.myStats = data.myStats || { total: 0, unread: 0 };
     state.feedbackItems = Array.isArray(data.items) ? data.items : [];
+    renderFeedbackGrid();
+  } catch (error) {
+    console.error("Feedback rendering failed", error);
+    showFeedbackError("反馈已收到，但列表显示失败");
+    return false;
+  }
+
+  // A detail view or repair link must never replace a successfully rendered list.
+  try {
+    updateAdminButtonUI();
+    updateUserAccountUI();
+    updateFeedbackEntryBadges();
+    if (state.activeFeedbackId) {
+      const stillExists = state.feedbackItems.some((i) => i.id === state.activeFeedbackId);
+      if (stillExists) renderFeedbackDetail();
+      else closeFeedbackDetail();
+    }
     const requested=new URLSearchParams(location.search).get("repair");
     if (requested && /^(bug|simulation)_[a-z0-9_]+$/.test(requested) && state.isAdmin) {
       history.replaceState(null,"",location.pathname);
       if (!state.feedbackBoardOpen) openFeedbackBoard();
       await openRepairTicket(requested);
     }
-    updateAdminButtonUI();
-    updateUserAccountUI();
-    updateFeedbackEntryBadges();
-    renderFeedbackGrid();
-    if (state.activeFeedbackId) {
-      const stillExists = state.feedbackItems.some((i) => i.id === state.activeFeedbackId);
-      if (stillExists) renderFeedbackDetail();
-      else closeFeedbackDetail();
-    }
-  } catch {
-    if (requestId !== feedbackRequestId) return;
-    const grid = document.getElementById("feedback-grid");
-    if (grid) {
-      grid.replaceChildren(
-        el("div", { className: "feedback-empty", textContent: "加载反馈列表失败，请稍后刷新重试。" })
-      );
-    }
+  } catch (error) {
+    console.error("Feedback panel update failed", error);
+    showToast("反馈已加载，部分面板显示失败");
   }
+  return requestId === feedbackRequestId;
 }
 
 /* --- Submission Sheet --- */
@@ -1912,10 +1924,7 @@ function renderFeedbackDetail() {
     );
     prioritySelect.value = item.priority || "normal";
     const deadlineInput = el("input", { className: "input-control", type: "datetime-local" });
-    if (item.deadline) {
-      const date = new Date(item.deadline);
-      deadlineInput.value = new Date(date - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-    }
+    deadlineInput.value = localDeadline(item.deadline);
     const deadlineField = el("label", { className: "field" }, [
       el("span", { className: "field__label", textContent: "计划完成时间（选填，本地时间）" }),
       deadlineInput
@@ -2868,9 +2877,8 @@ function initFeedbackModule() {
         if (!res.ok) throw new Error(data.error || "验证失败");
         state.isAdmin = true;
         closeAdminLogin();
-        openFeedbackBoard();
-        if (state.activeFeedbackId) renderFeedbackDetail();
-        showToast("已进入开发者审核模式");
+        const loaded = await openFeedbackBoard();
+        if (loaded) showToast(state.isAdmin ? "已进入开发者审核模式" : "开发者会话未生效，请允许本站使用 Cookie 后重新登录");
       } catch (err) {
         showToast(err.message || "口令错误");
       } finally {
