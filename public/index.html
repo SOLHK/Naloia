@@ -19,7 +19,7 @@
       })();
     </script>
     <link rel="stylesheet" href="styles/repair.css" />
-    <link rel="stylesheet" href="styles/main.css?v=20261227fast" />
+    <link rel="stylesheet" href="styles/main.css?v=20261229queue" />
   </head>
   <body>
     <header class="topbar">
@@ -623,6 +623,7 @@
         <div class="board-modal__header">
           <div class="board-modal__title-wrap">
             <h2 class="board-modal__title" id="feedback-heading">我的反馈</h2>
+            <p class="board-modal__desc" id="feedback-order-desc" hidden>未结案的反馈排在前面，最早提交的优先。</p>
             <p class="board-modal__desc" id="feedback-board-desc">
               免登录提交 Bug（支持截图/视频/日志），登录后追踪开发进度。
             </p>
@@ -1083,7 +1084,7 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite" data-visible="false"></div>
 
-    <script type="module" src="app.js?v=20261229feedback"></script>
+    <script type="module" src="app.js?v=20261229queue"></script>
   </body>
 </html>
 

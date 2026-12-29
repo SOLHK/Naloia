@@ -25,6 +25,8 @@ const state = {
   feedbackConfigured: true,
   feedbackStorage: { db: true, r2: true, admin: true },
   feedbackItems: [],
+  feedbackPage: 1,
+  feedbackHasMore: false,
   feedbackTypeFilter: "all",
   feedbackPluginFilter: "all",
   feedbackStatusFilter: "all",
@@ -1238,6 +1240,7 @@ function updateAdminButtonUI() {
   scope.hidden = isAdmin || !state.user;
   scope.value = state.feedbackScope;
   document.getElementById("feedback-cleanup-btn").hidden = !isAdmin;
+  document.getElementById("feedback-order-desc").hidden = !isAdmin;
   document.getElementById("nav-feedback-label").textContent = isAdmin ? "反馈工作台" : "反馈与需求";
   document.getElementById("hero-feedback-desc").textContent = isAdmin
     ? "查看 Bug 和功能需求，更新处理状态与公开回复"
@@ -1249,6 +1252,21 @@ function updateAdminButtonUI() {
   ]) {
     document.getElementById(id).hidden = isAdmin;
   }
+}
+
+function feedbackPager() {
+  const { feedbackPage: page, feedbackHasMore } = state;
+  return el("nav", { className: "feedback-pager", "aria-label": "反馈分页" }, [
+    el("button", {
+      type: "button", className: "btn btn--sm", textContent: "上一页",
+      disabled: page === 1 ? "" : null, onClick: () => fetchFeedbackList(page - 1)
+    }),
+    el("span", { textContent: `第 ${page} 页` }),
+    el("button", {
+      type: "button", className: "btn btn--sm", textContent: "下一页",
+      disabled: feedbackHasMore ? null : "", onClick: () => fetchFeedbackList(page + 1)
+    })
+  ]);
 }
 
 function renderFeedbackGrid() {
@@ -1339,6 +1357,12 @@ function renderFeedbackGrid() {
         el("span", { className: "fb-badge fb-badge--plugin", textContent: pluginLabel }),
         el("span", { className: `fb-badge ${statusMeta.cls}`, textContent: statusMeta.label })
       ];
+      const ageLabel = state.isAdmin && item.openDays >= 3 ? `已提交 ${item.openDays} 天` : "";
+      if (ageLabel) {
+        badgeChildren.push(el("span", {
+          className: "fb-badge fb-badge--age", textContent: ageLabel
+        }));
+      }
       if (!state.isAdmin && item.isMine) {
         badgeChildren.push(el("span", { className: "fb-badge fb-badge--mine", textContent: "我的" }));
       }
@@ -1434,7 +1458,7 @@ function renderFeedbackGrid() {
           className: !state.isAdmin && item.hasUpdate ? "frame feedback-card feedback-card--unread" : "frame feedback-card",
           tabindex: "0",
           role: "button",
-          "aria-label": `查看${isBug ? "Bug" : "需求"}：${item.title}`,
+          "aria-label": `查看${isBug ? "Bug" : "需求"}：${item.title}${ageLabel ? `，${ageLabel}` : ""}`,
           onClick: () => openFeedbackDetail(item.id),
           onKeydown: (e) => {
             if (e.key === "Enter" || e.key === " ") {
@@ -1447,26 +1471,31 @@ function renderFeedbackGrid() {
       );
     })
   );
+  if (state.isAdmin && (state.feedbackPage > 1 || state.feedbackHasMore)) {
+    grid.prepend(feedbackPager());
+    grid.append(feedbackPager());
+  }
 }
 
-function showFeedbackError(message) {
+function showFeedbackError(message, page) {
   const grid = document.getElementById("feedback-grid");
   grid?.replaceChildren(el("div", { className: "feedback-empty", role: "alert" }, [
     el("span", { textContent: message }),
     el("button", {
       className: "btn btn--sm", type: "button", textContent: "重新加载",
-      onClick: () => fetchFeedbackList()
+      onClick: () => fetchFeedbackList(page)
     })
   ]));
 }
 
 let feedbackRequestId = 0;
 
-async function fetchFeedbackList() {
+async function fetchFeedbackList(page = 1) {
   const requestId = ++feedbackRequestId;
   let data;
   try {
     const params = new URLSearchParams();
+    if (state.isAdmin && page > 1) params.set("page", page);
     if (state.feedbackScope === "mine" && state.user && !state.isAdmin) params.set("scope", "mine");
     if (state.feedbackTypeFilter !== "all") params.set("type", state.feedbackTypeFilter);
     if (state.feedbackPluginFilter !== "all") params.set("plugin", state.feedbackPluginFilter);
@@ -1475,12 +1504,17 @@ async function fetchFeedbackList() {
     const qs = params.toString();
     data = await loadFeedback(qs ? `/api/feedback?${qs}` : "/api/feedback");
   } catch (error) {
-    if (requestId === feedbackRequestId) showFeedbackError(error.message);
+    if (requestId === feedbackRequestId) showFeedbackError(error.message, page);
     return false;
   }
 
   if (requestId !== feedbackRequestId) return false;
   try {
+    // A review or deletion may remove the last match on the current page.
+    if (data.isAdmin && data.page > 1 && !data.items.length) return fetchFeedbackList(data.page - 1);
+    if ((data.page || 1) !== state.feedbackPage) document.querySelector(".board-modal__body").scrollTop = 0;
+    state.feedbackPage = data.page || 1;
+    state.feedbackHasMore = Boolean(data.hasMore);
     state.feedbackConfigured = Boolean(data.configured);
     state.feedbackStorage = data.storage || { db: false, r2: false, admin: false };
     state.isAdmin = Boolean(data.isAdmin);
@@ -1490,7 +1524,7 @@ async function fetchFeedbackList() {
     renderFeedbackGrid();
   } catch (error) {
     console.error("Feedback rendering failed", error);
-    showFeedbackError("反馈已收到，但列表显示失败");
+    showFeedbackError("反馈已收到，但列表显示失败", page);
     return false;
   }
 
@@ -1975,7 +2009,7 @@ function renderFeedbackDetail() {
           });
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || "保存失败");
-          await fetchFeedbackList();
+          await fetchFeedbackList(state.feedbackPage);
           showToast("审核状态已更新");
         } catch (err) {
           showToast(err.message || "审核保存失败");
@@ -2002,7 +2036,7 @@ function renderFeedbackDetail() {
           state.feedbackItems = state.feedbackItems.filter((x) => x.id !== item.id);
           closeFeedbackDetail();
           renderFeedbackGrid();
-          await fetchFeedbackList();
+          await fetchFeedbackList(state.feedbackPage);
           showToast("已删除该条反馈及附件");
         } catch (err) {
           showToast(err.message || "删除失败");
@@ -2548,7 +2582,7 @@ function initFeedbackModule() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "清理失败，请重试");
-      await fetchFeedbackList();
+      await fetchFeedbackList(state.feedbackPage);
       showToast(data.cleaned ? `已清理 ${data.cleaned} 条工单的过期附件` : "没有待清理的过期附件");
     } catch (error) {
       showToast(error.message || "清理失败，请重试");

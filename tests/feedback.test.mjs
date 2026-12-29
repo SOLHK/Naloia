@@ -158,6 +158,81 @@ test("legacy statuses match the eight filters and only completed summaries are p
   assert.equal(patch.status, 400);
 });
 
+async function createWorkbench() {
+  const env = { DB: createTestD1(), ADMIN_PASSWORD: "test-admin" };
+  const login = await handleAdminAuth(new Request("https://straa.cn/api/admin/login", {
+    method: "POST", body: JSON.stringify({ password: env.ADMIN_PASSWORD })
+  }), env);
+  const cookie = login.headers.get("set-cookie").split(";")[0];
+  const request = async (suffix = "", review) => {
+    const res = await handleFeedbackApi(new Request(`https://straa.cn/api/feedback${suffix}`, {
+      headers: { cookie }, method: review ? "PATCH" : "GET", body: JSON.stringify(review)
+    }), env);
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+  await request();
+  const insert = env.DB.sqlDb.prepare(`
+    INSERT INTO feedback_items (id, type, plugin_id, title, description, status, review_json, created_at, updated_at)
+    VALUES (?, 'bug', 'dye', '标题', '正文', ?, ?, ?, ?)
+  `);
+  const now = Date.now();
+  function add(id, days, status = "pending", legacy = "pending") {
+    const submitted = new Date(now - days * 86_400_000).toISOString();
+    insert.run(id, legacy, JSON.stringify({ status }), submitted, submitted);
+  }
+  return { add, request, env };
+}
+
+test("workbench reviews keep open tickets in submission order and move resolved tickets behind them", async () => {
+  const { add, request, env } = await createWorkbench();
+  add("oldest", 14, "needs_info");
+  add("middle", 5);
+  add("new", 0);
+  add("done", 2, "已修复");
+  add("duplicate", 12, "duplicate");
+  add("declined", 20, "", "declined");
+  const order = async () => (await request()).items.map(item => item.id);
+  const initial = ["oldest", "middle", "new", "done", "duplicate", "declined"];
+  assert.deepEqual(await order(), initial);
+  await request("/middle", { status: "in_progress", devNote: "正在排查" });
+  await request("/new", { priority: "urgent" });
+  assert.deepEqual(await order(), initial);
+  assert.deepEqual((await request()).items.map(item => item.openDays), [14, 5, 0, undefined, undefined, undefined]);
+
+  await request("/middle", { status: "completed" });
+  await request("/oldest", { status: "rejected" });
+  await request("/duplicate", { status: "closed", devNote: "重复反馈" });
+  assert.deepEqual(await order(), ["new", "done", "middle", "duplicate", "oldest", "declined"]);
+  assert.deepEqual((await request("?status=completed")).items.map(item => item.id), ["done", "middle"]);
+  await request("/oldest", { status: "confirmed" });
+  assert.deepEqual(await order(), ["oldest", "new", "done", "middle", "duplicate", "declined"]);
+
+  const publicList = await (await handleFeedbackApi(new Request("https://straa.cn/api/feedback"), env)).json();
+  assert.deepEqual(publicList.items.map(item => item.id), ["middle", "done"]);
+  assert.ok(publicList.items.every(item => item.publicOnly && !("openDays" in item)));
+});
+
+test("workbench orders before the 100-item limit and pages tied submissions consistently", async () => {
+  const { add, request } = await createWorkbench();
+  add("forgotten", 30, "ready_for_release");
+  add("done", 0, "completed");
+  const ids = Array.from({ length: 100 }, (_, i) => `ticket-${String(i).padStart(2, "0")}`);
+  for (const id of ids.toReversed()) add(id, 1);
+  const first = await request();
+  assert.equal(first.page, 1);
+  assert.equal(first.hasMore, true);
+  assert.equal(first.items.length, 100);
+  const second = await request("?page=2");
+  assert.equal(second.page, 2);
+  assert.equal(second.hasMore, false);
+  assert.deepEqual([...first.items, ...second.items].map(item => item.id), ["forgotten", ...ids, "done"]);
+  const pending = await request("?type=bug&plugin=dye&status=pending&page=1.5");
+  assert.equal(pending.page, 1);
+  assert.equal(pending.hasMore, false);
+  assert.deepEqual(pending.items.map(item => item.id), ids);
+});
+
 test("scheduled and confirmed manual cleanup expire attachments at the ten-day cutoff and preserve ticket data", async () => {
   const env = { DB: createTestD1(), FEEDBACK_BUCKET: createMockR2(), ADMIN_PASSWORD: "local-admin-test" };
   const login = await handleAdminAuth(new Request("https://straa.cn/api/admin/login", {

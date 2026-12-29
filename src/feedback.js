@@ -14,6 +14,9 @@ const STORED_STATUS = "COALESCE(NULLIF(TRIM(CASE WHEN json_valid(review_json) TH
 const NORMALIZED_STATUS = `CASE ${STORED_STATUS}
   ${Array.from(STATUS_ALIASES, ([alias, status]) => `WHEN '${alias.replaceAll("'", "''")}' THEN '${status}'`).join(" ")}
   ELSE 'pending' END`;
+const FEEDBACK_PAGE_SIZE = 100;
+// Only open tickets have a queue position. Reviews must never reset their age.
+const OPEN_SINCE = `CASE WHEN (${NORMALIZED_STATUS}) NOT IN ('completed', 'rejected', 'closed') THEN created_at END`;
 const PRIORITIES = new Set(["normal", "low", "high", "urgent"]);
 const VALID_PLUGIN_IDS = new Set([...PLUGINS.map((p) => p.id), "general"]);
 
@@ -1128,11 +1131,20 @@ export async function handleFeedbackApi(request, env) {
     }
 
     const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
-    const sql = `SELECT * FROM feedback_items ${where} ORDER BY updated_at DESC, created_at DESC LIMIT 100`;
+    const requestedPage = Number(url.searchParams.get("page"));
+    const page = isAdmin && requestedPage > 1 && Number.isInteger(requestedPage)
+      && Number.isSafeInteger(requestedPage * FEEDBACK_PAGE_SIZE) ? requestedPage : 1;
+    const sql = isAdmin
+      ? `SELECT *, ${OPEN_SINCE} AS open_since FROM feedback_items ${where}
+         ORDER BY open_since ASC NULLS LAST, created_at DESC, id ASC
+         LIMIT ${FEEDBACK_PAGE_SIZE + 1} OFFSET ?`
+      : `SELECT * FROM feedback_items ${where} ORDER BY updated_at DESC, created_at DESC LIMIT ${FEEDBACK_PAGE_SIZE}`;
+    if (isAdmin) binds.push((page - 1) * FEEDBACK_PAGE_SIZE);
     const stmt = binds.length > 0 ? env.DB.prepare(sql).bind(...binds) : env.DB.prepare(sql);
     const result = await stmt.all();
     const rows = Array.isArray(result && result.results) ? result.results : [];
     const currentUserId = sessionUser ? sessionUser.id : "";
+    const now = Date.now();
 
     return jsonResponse({
       configured: true,
@@ -1140,9 +1152,15 @@ export async function handleFeedbackApi(request, env) {
       isAdmin,
       user: sessionUser,
       myStats,
-      items: rows.map((row) => {
+      ...(isAdmin ? { page, hasMore: rows.length > FEEDBACK_PAGE_SIZE } : {}),
+      items: rows.slice(0, FEEDBACK_PAGE_SIZE).map((row) => {
         if (isAdmin || (sessionUser && row.user_id === sessionUser.id)) {
-          return serializeFeedbackRow(row, currentUserId, isAdmin);
+          const item = serializeFeedbackRow(row, currentUserId, isAdmin);
+          if (isAdmin && row.open_since) {
+            const days = Math.floor((now - Date.parse(row.open_since)) / 86_400_000);
+            if (days >= 0) item.openDays = days;
+          }
+          return item;
         }
         return {
           id: row.id, title: row.title, type: row.type, pluginId: row.plugin_id,

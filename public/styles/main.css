@@ -987,6 +987,15 @@ body:has(.site-dialog[open]) {
   gap: var(--space-4);
 }
 
+.feedback-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  font-size: var(--text-xs);
+  color: var(--fg-secondary);
+}
+
 .feedback-card {
   cursor: pointer;
 }
@@ -1034,6 +1043,12 @@ body:has(.site-dialog[open]) {
   background: var(--bg-layer-2);
   color: var(--fg-secondary);
   border-color: var(--border-subtle);
+}
+
+.fb-badge--age {
+  background: var(--status-warning-soft);
+  color: var(--status-warning);
+  border-color: var(--status-warning-border);
 }
 
 .fb-status--pending {
@@ -2347,6 +2362,7 @@ body:has(.site-dialog[open]) {
 
   .board-modal__header button,
   .board-modal__toolbar button,
+  .feedback-pager button,
   #fb-detail-sheet button,
   #fb-detail-sheet select {
     min-height: 44px;
