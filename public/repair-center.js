@@ -34,11 +34,13 @@ function select(root,options,value) {
 
 function localPanel(parent,job,api,refresh,button,policy) {
   const r=job?.report || {}, resume=r.source==="local";
+  const requeued=job?.state==="queued" && job.decision==="resume";
   const panel=node("details"), form=node("div","","repair");
-  panel.append(node("summary",!job?"按任务编号补录已有本地测试包":resume?"同步本地 Codex 进度或结果":"登记本地 Codex 修复或补录测试包"),form);
+  panel.append(node("summary",!job?"按任务编号补录已有本地测试包":requeued?"补录已批准重新排队的本地测试包":resume?"同步本地 Codex 进度或结果":"登记本地 Codex 修复或补录测试包"),form);
   parent.append(panel);
   form.append(node("small","仅登记所有者已明确授权直接推送 test 的本地修复。请核对工单、线程和授权记录，勿填写账号、密钥或日志原文。官网只读核验 GitHub。"));
-  const actions=!job ? {backfill:"仅补录已出包结果"} : resume ?
+  if(!job || requeued) form.append(node("small","已领取过的任务仅限无代码复核后经所有者批准重新排队，且无失败或交付记录。请填写另行授权本次本地直推的消息 ID。补录不会重新领取或读取日志。"));
+  const actions=!job || requeued ? {backfill:"仅补录已出包结果"} : resume ?
     {...(job.state==="local_work" && {progress:"更新本地进度"}),sync:"核验 test 提交及构建"} :
     {start:"登记实际开始",backfill:"补录已出包结果（不领取）"};
   const action=select(form,actions,Object.keys(actions)[0]);
@@ -63,7 +65,7 @@ function localPanel(parent,job,api,refresh,button,policy) {
   const plan=field(result,"实际改动","text",r.plan||"");
   const tests=field(result,"验证情况与未验项目","text",r.tests||"");
   result.append(node("small","同步结果不会批准修复或标记真机验收通过。构建尚未结束时，可稍后再次核验。"));
-  const check=field(form,"已核对所有者授权、工单及实际线程使用 "+policy.model+" / "+policy.effort+" / Standard","checkbox",false);
+  const check=field(form,"已核对所有者对本次直推的单独授权、工单及实际线程使用 "+policy.model+" / "+policy.effort+" / Standard","checkbox",false);
   action.onchange=()=>{
     progress.hidden=action.value!=="progress";
     result.hidden=!["sync","backfill"].includes(action.value);
@@ -79,7 +81,8 @@ function localPanel(parent,job,api,refresh,button,policy) {
       model:policy.model,effort:policy.effort,tier:"standard",confirmed:true,
       ...(!progress.hidden && {note:note.value.trim()}),
       ...(!result.hidden && {sha:sha.value.trim(),version:version.value.trim(),plan:plan.value.trim(),tests:tests.value.trim()})};
-    if(!confirm(actions[body.action]+" · "+plugins[body.plugin]+" · "+body.ticket+"？")) return;
+    const target=body.action==="backfill" ? " · test "+body.sha+" · 授权 "+body.ownerRef : "";
+    if(!confirm(actions[body.action]+" · "+plugins[body.plugin]+" · "+body.ticket+target+"？")) return;
     const response=await api("local/"+jobId,body);
     await refresh();
     document.querySelector("#repair-center .message").textContent=response.note;
@@ -195,7 +198,7 @@ export async function repairCenter(openTicket,filter="",cursor="") {
     return;
   }
   if(dot && cfg.paired) localPanel(body,null,api,refresh,button,cfg.policy);
-  if(dot && !cfg.paired) body.append(node("small","本地 Codex 同步需要可验证的浏览器配对。请先完成现有任务，再退出登录并申请浏览器配对。"));
+  if(dot && !cfg.paired) body.append(node("small","本地 Codex 同步需要可验证的浏览器配对。请先完成现有任务，再退出登录并申请浏览器配对，由所有者核对并授权。"));
   const state=select(tools,{"":"全部状态",...labels},filter);
   state.onchange=()=>repairCenter(openTicket,state.value);
   let jobs;
@@ -271,6 +274,8 @@ export async function repairCenter(openTicket,filter="",cursor="") {
       },true);
     }
     if(dot && cfg.paired && ((j.state==="queued" && !j.runs && !j.decision) ||
+      (j.state==="queued" && j.decision==="resume" && j.runs>0 && j.runs<3 && !j.sha && !j.base &&
+        !j.branch && !j.failures && !j.expires && !Object.keys(j.report).length) ||
       (j.mine && ["local_work","local_ci","local_failed"].includes(j.state))))
       localPanel(card,j,api,refresh,button,cfg.policy);
     body.append(card);

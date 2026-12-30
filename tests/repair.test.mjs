@@ -460,3 +460,126 @@ test("local work cannot resume after expiry, session revocation or a concurrent 
   assert.deepEqual(job(),unchanged);
   assert.equal(JSON.parse(row().review_json).history.length,1);
 });
+
+async function reviewedCase(t,{viaBot=false,action="approve",code=false}={}) {
+  const c=await localCase(t);
+  const {j,path,api,claim,job,gh,env}=c;
+  const {job:claimed,lease,policy}=await claim();
+  const running=await api(path+"/dispatch",{rev:claimed.rev,lease,thread:"earlier-cloud",...policy});
+  const review=await api(path+"/report",{rev:running.rev,lease,action:"review",note:"等待所有者确认",
+    ...(code && {sha,base,version:c.result.version})});
+  if(viaBot) await api("ai-bot/decision/"+j.id,{admin:123,rev:review.rev,prefix:"none",action});
+  else if(action) await api("ai-admin/jobs/"+j.id+"/decision",{ticket:j.ticket,rev:review.rev,sha:review.sha,action});
+  gh.test=sha;
+  env.FEEDBACK_BUCKET=new Proxy({},{get:()=>assert.fail("no attachment access during backfill")});
+  return {...c,body:{...c.result,action:"backfill",rev:job().rev}};
+}
+
+test("single historical backfill preserves approval, prior audit, permissions and usage",async t=>{
+  const {api,j,sql,job,row,post,body}=await reviewedCase(t);
+  const approved=job();
+  assert.equal(approved.decision,"resume");
+  const afterMedia=await api("ai-admin/jobs/"+j.id+"/media",{rev:approved.rev,allow:true});
+  const audit=()=>sql.prepare("SELECT * FROM ai_audit WHERE job=? ORDER BY seq").all(j.id);
+  const before=audit();
+  const used=(await api("dot/status")).used;
+  sql.prepare("UPDATE feedback_items SET attachments_json=? WHERE id=?").run('[{"expired":true}]',j.ticket);
+  await post(body,409);
+  const done=await post({...body,rev:afterMedia.rev});
+  assert.equal(done.state,"local_ready");
+  assert.equal(done.report.approvalRev,approved.rev);
+  assert.equal(done.report.deviceAccepted,false);
+  assert.equal(done.report.startedAt,undefined);
+  assert.equal(job().decision,"resume");
+  assert.equal(job().media,1);
+  assert.equal(job().runs,approved.runs);
+  assert.equal(job().lease,"");
+  assert.equal(job().expires,0);
+  assert.equal((await api("dot/status")).used,used);
+  assert.deepEqual(audit().slice(0,-1),before);
+  assert.equal(audit().at(-1).actor,"local-backfill");
+  assert.equal(JSON.parse(row().review_json).history.length,1);
+  assert.equal(row().attachments_json,'[{"expired":true}]');
+  await post({...body,rev:done.rev},409);
+});
+
+test("owner bot approval and historical test lineage work without a new claim",async t=>{
+  const {post,body,job,gh}=await reviewedCase(t,{viaBot:true});
+  gh.test="e".repeat(40);
+  assert.equal(job().actor,"telegram:123");
+  const result=await post(body);
+  assert.equal(result.report.approvalRev,body.rev);
+  assert.equal(result.report.backfill,true);
+  assert.equal(job().runs,1);
+});
+
+test("no historical backfill for a pending review, rejection, reanalysis or prior code",async t=>{
+  for(const options of [{action:null},{action:"reject"},{action:"reanalyze"},{code:true}]) {
+    const {job,row,post,body,gh}=await reviewedCase(t,options);
+    const before=[job(),row()];
+    await post(body,409);
+    assert.deepEqual([job(),row()],before);
+    assert.equal(gh.calls.length,0);
+  }
+});
+
+test("historical backfill requires intact approval evidence and a separate local authorization",async t=>{
+  const {post,sql,j,body,gh,job,row}=await reviewedCase(t);
+  await post({...body,confirmed:false},400);
+  await post({...body,ownerRef:""},400);
+  await post({...body,thread:"earlier-cloud"},409);
+  await post({action:"start",rev:body.rev},409);
+  for(const change of [
+    "DELETE FROM ai_audit WHERE state='review'",
+    "UPDATE ai_audit SET actor='dot' WHERE rev=5",
+    "UPDATE ai_audit SET state='failed' WHERE rev=3",
+    "UPDATE ai_audit SET state='rejected' WHERE rev=3",
+    "UPDATE ai_audit SET state='building' WHERE rev=3",
+    "UPDATE ai_audit SET report=json_object('revertOf','old') WHERE state='review'",
+    "UPDATE ai_audit SET report=json_object('build','failure') WHERE state='review'",
+    "UPDATE ai_jobs SET runs=3",
+    "UPDATE ai_jobs SET failures=1",
+    "UPDATE ai_jobs SET lease='other',expires=unixepoch()+300",
+    "UPDATE ai_jobs SET lease='expired',expires=1",
+    "UPDATE ai_jobs SET decision='modify'",
+    "UPDATE ai_jobs SET source='stale'",
+    "UPDATE feedback_items SET review_json=json_object('status','rejected')"
+  ]) {
+    sql.exec("SAVEPOINT scenario");
+    sql.exec(change);
+    const snapshot=[job(),row()];
+    await post(body,409);
+    assert.deepEqual([job(),row()],snapshot);
+    sql.exec("ROLLBACK TO scenario; RELEASE scenario");
+  }
+  assert.equal(gh.calls.length,0);
+  sql.prepare("INSERT INTO ai_jobs(id,ticket,plugin,source,report) VALUES('other','other','dye','old',?)")
+    .run(JSON.stringify({source:"local",ownerRef:"synthetic-owner"}));
+  await post(body,409);
+  assert.equal(job().state,"queued");
+  assert.equal(sql.prepare("SELECT count(*) n FROM ai_audit WHERE job=? AND actor='local-backfill'").get(j.id).n,0);
+});
+
+test("historical backfill rejects pre-approval builds, failed CI, bad assets and concurrent claims",async t=>{
+  const {post,body,sql,gh,job,row,j}=await reviewedCase(t);
+  // The 2020 run below postdates ticket creation but predates owner approval.
+  sql.prepare("UPDATE feedback_items SET created_at='2019-01-01T00:00:00Z' WHERE id=?").run(j.ticket);
+  const before=[job(),row()];
+  for(const mutate of [
+    (p,b)=>{if(p.startsWith("actions/")) b.workflow_runs[0].created_at="2020-01-01T00:00:00Z";},
+    (p,b)=>{if(p.startsWith("actions/")) b.workflow_runs[0].conclusion="failure";},
+    (p,b)=>{if(p.startsWith("actions/")) b.workflow_runs[0].head_branch="main";},
+    (p,b)=>{if(p.startsWith("releases/")) b.assets.pop();}
+  ]) {
+    gh.mutate=mutate;
+    await post(body,409);
+    assert.deepEqual([job(),row()],before);
+  }
+  gh.mutate=p=>{
+    if(p.startsWith("releases/")) sql.exec("UPDATE ai_jobs SET rev=rev+1,state='analyzing',actor='claim',lease='other',expires=unixepoch()+300");
+  };
+  await post(body,409);
+  assert.equal(job().lease,"other");
+  assert.equal(job().state,"analyzing");
+  assert.deepEqual(row(),before[1]);
+});
