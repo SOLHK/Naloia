@@ -1,6 +1,6 @@
 import { dotSession, sessionLease } from "./dot-session.js";
 import { simulate } from "./dot-simulation.js";
-import { isAdminRequest, serializeFeedbackRow } from "./feedback.js";
+import { diagnosticAvailable, isAdminRequest, serializeFeedbackRow } from "./feedback.js";
 import { ATTACHMENT_RETENTION_MS } from "../public/feedback-status.js";
 import { inspectBuild, repo } from "./repair-github.js";
 
@@ -21,6 +21,18 @@ const enabled = (cfg,p) => cfg.enabled && cfg.plugins.includes(p);
 const active = (f,j) => f && f.type==="bug" && repo(f.plugin_id) &&
   (["pending","confirmed","in_progress"].includes(serializeFeedbackRow(f).status) ||
     (j && JSON.parse(j.report).revertOf && serializeFeedbackRow(f).status==="ready_for_release"));
+// Only the upload Worker can mark a diagnostic. Legacy or expired evidence stays
+// available for manual review without rewriting the ticket or reading its files.
+const hasLog = `julianday(created_at) > julianday('now') - ${ATTACHMENT_RETENTION_MS / 86400000}
+  AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(attachments_json) THEN attachments_json ELSE '[]' END) a
+    WHERE CASE WHEN a.type='object' THEN json_type(a.value,'$.diagnostic')='true'
+      AND json_extract(a.value,'$.kind')='file' AND json_extract(a.value,'$.size')>0
+      AND json_extract(a.value,'$.key') LIKE 'uploads/%' AND NOT coalesce(json_extract(a.value,'$.expired'),0) END)`;
+const eligibleTicket = `EXISTS(SELECT 1 FROM feedback_items WHERE id=ai_jobs.ticket AND ${hasLog})`;
+const requireLog = async (db,id) => {
+  if (!await one(db,`SELECT id FROM feedback_items WHERE id=? AND ${hasLog}`,id))
+    fail(409,"缺少可验证的诊断日志，请补传后再处理");
+};
 const usage = "SELECT count(*) FROM ai_audit WHERE state='analyzing' AND actor='claim' AND at>=unixepoch('now','start of day')";
 const safe = (s,n=600) => String(s??"").slice(0,n)
   .replace(/(?:https?:\/\/|www\.)[^\s]+|[\w.+-]+@[\w.-]+|@[a-z0-9_]+|\b(?:\d[ -]?){8,}\b|(?:\d{1,3}\.){3}\d{1,3}|[a-f0-9-]{30,}/gi,"[隐藏]")
@@ -70,7 +82,7 @@ export async function scan(env,manual=false) {
   const rows=await all(db,`SELECT f.* FROM feedback_items f LEFT JOIN ai_jobs j ON f.id=j.ticket
     WHERE f.type='bug' AND f.plugin_id IN (SELECT value FROM json_each(?)) AND j.id IS NULL
     AND coalesce(json_extract(f.review_json,'$.status'),f.status) IN ('pending','confirmed','planned','in_progress')
-    ORDER BY f.created_at LIMIT 20`,JSON.stringify(cfg.plugins));
+    AND ${hasLog} ORDER BY f.created_at LIMIT 20`,JSON.stringify(cfg.plugins));
   for(const f of rows) await enqueue(db,f,"scan");
   await db.prepare("UPDATE ai_settings SET last_scan=unixepoch()").run();
   return rows.length;
@@ -156,7 +168,10 @@ async function decide(db,j,b,actor) {
     if (proceed && (!JSON.parse(j.report).verified || !JSON.parse(j.report).reproduced)) fail(409,"请重新分析并补齐验证证据");
     Object.assign(patch,proceed ? {state:"building"} :
       {state:"queued",source:f.updated_at,media:j.source===f.updated_at?j.media:0,sha:"",base:"",branch:"",failures:0,report:JSON.stringify({revertOf})});
-    if (!proceed) patch.decision=b.action==="approve"?"resume":b.action;
+    if (!proceed) {
+      await requireLog(db,f.id);
+      patch.decision=b.action==="approve"?"resume":b.action;
+    }
   }
   return change(db,j,patch,actor);
 }
@@ -228,7 +243,7 @@ async function route(req,env) {
   if(op==="tickets" && !id && !post) {
     const [time="",after=""]=cursor.split("|");
     const rows=await all(db,`SELECT * FROM feedback_items WHERE type='bug' AND plugin_id IN (SELECT value FROM json_each(?))
-      AND (updated_at,id)>(?,?) ORDER BY updated_at,id LIMIT ?`,JSON.stringify(cfg.plugins),time,after,limit);
+      AND (${admin ? "1" : hasLog}) AND (updated_at,id)>(?,?) ORDER BY updated_at,id LIMIT ?`,JSON.stringify(cfg.plugins),time,after,limit);
     return json({items:rows.map(f=>ticket(f)),cursor:rows.length?rows.at(-1).updated_at+"|"+rows.at(-1).id:cursor});
   }
   if(op==="tickets" && id) {
@@ -243,6 +258,7 @@ async function route(req,env) {
     }
     const f=await one(db,"SELECT * FROM feedback_items WHERE id=? AND type='bug'",id);
     if(!f || (dot && !enabled(cfg,f.plugin_id))) fail(404,"未找到");
+    if(dot || (post && sub==="enqueue")) await requireLog(db,id);
     const j=await one(db,"SELECT * FROM ai_jobs WHERE ticket=?",id);
     if(!post && sub==="media") return media(env,f,j,index);
     if(!post) return json({item:ticket(f,true),job:j?summary(j):null});
@@ -251,7 +267,8 @@ async function route(req,env) {
   if(op==="jobs" && !id && !post) {
     const state=url.searchParams.get("state")||"";
     const rows=await all(db,`SELECT * FROM ai_jobs WHERE (?='' OR state=?) AND id>? AND
-      (? OR plugin IN (SELECT value FROM json_each(?))) AND ticket NOT LIKE 'simulation_%' ORDER BY id LIMIT ?`,
+      (? OR plugin IN (SELECT value FROM json_each(?))) AND ticket NOT LIKE 'simulation_%'
+      AND (${admin ? "1" : eligibleTicket}) ORDER BY id LIMIT ?`,
       state,state,cursor,+admin,JSON.stringify(cfg.plugins),limit);
     const items=rows.map(summary);
     if(session) for(const [i,j] of rows.entries()) {
@@ -262,6 +279,7 @@ async function route(req,env) {
   if(op!=="jobs" || !id) fail(404,"未找到");
   const j=await one(db,"SELECT * FROM ai_jobs WHERE id=?",id);
   if(!j || (dot && (!enabled(cfg,j.plugin) || j.ticket.startsWith("simulation_")))) fail(404,"未找到");
+  if(dot) await requireLog(db,j.ticket);
   if(!post) {
     const events=await all(db,"SELECT * FROM ai_audit WHERE job=? AND seq>? ORDER BY seq LIMIT ?",id,Number(cursor)||0,limit);
     return json({job:summary(j),events:events.map(e=>({...e,actor:e.actor.split(":")[0],report:JSON.parse(e.report)})),cursor:events.at(-1)?.seq||cursor});
@@ -272,21 +290,26 @@ async function route(req,env) {
     if(sub==="decision") return json(summary(await decide(db,j,b,"admin")));
     if(sub==="media" && typeof b.allow==="boolean" && f?.updated_at===j.source && !["building","publishing"].includes(j.state))
       return json(summary(await change(db,j,{media:+b.allow},"admin")));
-    if(sub==="retry" && j.state==="failed" && active(f,j)) return json(summary(await change(db,j,
-      {state:"queued",source:f.updated_at,media:0,failures:0,decision:"",note:"人工重试"},"admin")));
+    if(sub==="retry" && j.state==="failed" && active(f,j)) {
+      await requireLog(db,f.id);
+      return json(summary(await change(db,j,
+        {state:"queued",source:f.updated_at,media:0,failures:0,decision:"",note:"人工重试"},"admin")));
+    }
     if(sub==="rollback" && j.state==="fixed") return json(summary(await change(db,j,
       {state:"review",decision:"",note:"请生成独立 revert 提交并重新验证",report:JSON.stringify({...JSON.parse(j.report),revertOf:j.sha,build:""})},"admin")));
     fail(403,"操作受限");
   }
   if(!active(f,j) || j.source!==f.updated_at) conflict();
+  if ((sub==="claim" || sub==="dispatch") && !await diagnosticAvailable(env.FEEDBACK_BUCKET,f))
+    fail(409,"诊断日志已失效，请补传后再处理");
   if(sub==="claim" && j.state==="queued") {
     const lease=session ? await sessionLease(env,session,j.id,j.runs+1) : random();
     const next=await change(db,j,{state:"analyzing",lease,expires:clock()+3600,runs:j.runs+1,branch:"ai/"+j.id+"-"+(j.runs+1),
-      sha:"",base:"",decision:""},"claim",`(${usage})<(SELECT daily FROM ai_settings WHERE enabled=1 AND rev=?) AND EXISTS(SELECT 1 FROM feedback_items WHERE id=? AND updated_at=?)`,[cfg.rev,j.ticket,j.source]);
+      sha:"",base:"",decision:""},"claim",`(${usage})<(SELECT daily FROM ai_settings WHERE enabled=1 AND rev=?) AND EXISTS(SELECT 1 FROM feedback_items WHERE id=? AND updated_at=? AND ${hasLog})`,[cfg.rev,j.ticket,j.source]);
     return json({job:summary(next),policy,...(session ? {} : {lease})});
   }
   if(!["analyzing","repairing"].includes(j.state) || j.expires<=clock() || !await authorized(session ? await sessionLease(env,session,j.id,j.runs) : b.lease,j.lease)) conflict();
-  const current="expires>unixepoch() AND EXISTS(SELECT 1 FROM ai_settings WHERE enabled=1 AND rev=?) AND EXISTS(SELECT 1 FROM feedback_items WHERE id=? AND updated_at=?)";
+  const current=`expires>unixepoch() AND EXISTS(SELECT 1 FROM ai_settings WHERE enabled=1 AND rev=?) AND EXISTS(SELECT 1 FROM feedback_items WHERE id=? AND updated_at=? AND ${hasLog})`;
   const params=[cfg.rev,j.ticket,j.source];
   if(sub==="progress" || sub==="dispatch") {
     const report=JSON.parse(j.report);

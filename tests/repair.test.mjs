@@ -30,9 +30,17 @@ async function context() {
     return out;
   }
   await api("admin/login",{password:"local"});
-  const input={type:"bug",pluginId:"dye",pluginVersion:"3.4.4",deviceEnv:"iOS",title:"测试布局",description:"旋转时宽度错误 test@example.com",contact:"private"};
+  const uploads=new Map();
+  env.FEEDBACK_BUCKET={
+    async put(key,buffer,meta){ uploads.set(key,{...meta,size:buffer.byteLength}); },
+    async head(key){ return uploads.get(key); }
+  };
+  const fd=new FormData();
+  fd.append("file",new File(["12:00:00 [INFO] synthetic event"],"sample.log"));
+  const {attachment}=await (await worker.fetch(new Request(origin+"/api/feedback/upload",{method:"POST",body:fd}),env)).json();
+  const input={type:"bug",attachments:[attachment],pluginId:"dye",pluginVersion:"3.4.4",deviceEnv:"iOS",title:"测试布局",description:"旋转时宽度错误 test@example.com",contact:"private"};
   const {item}=await api("feedback",input,201);
-  await api("feedback",{...input,type:"feature"},201);
+  await api("feedback",{...input,type:"feature",attachments:[]},201);
   await api("dot/jobs",null,423);
   await api("ai-admin/settings",{rev:0,enabled:true,plugins:["dye"],minutes:60,daily:4});
   await api("dot/scan",{});
@@ -209,4 +217,47 @@ test("downgrade, unchanged version and Honggo overflow never reach test",async()
     const res=await inspectBuild({}, {plugin,branch:"ai/test",base,sha,report:JSON.stringify({...report,version})},request);
     assert.match(res.note,/版本必须递增/);
   }
+});
+
+test("unverified tickets and existing jobs stay out of Dot, without rejecting or changing history",async()=>{
+  const {api,sql,j,path,item,claim,env}=await context();
+  const saved=sql.prepare("SELECT * FROM feedback_items WHERE id=?").get(item.id);
+  const replace=sql.prepare("UPDATE feedback_items SET attachments_json=? WHERE id=?");
+  const log=JSON.parse(saved.attachments_json)[0];
+  for(const evidence of [[],[{expired:true}],[{...log,diagnostic:undefined}],[{...log,size:0}],
+    [{...log,kind:"image"}],[{...log,expired:true}],["bad metadata"]]) {
+    replace.run(JSON.stringify(evidence),item.id);
+    assert.equal((await api("dot/tickets")).items.length,0);
+    assert.equal((await api("dot/jobs")).items.length,0);
+    await api("dot/tickets/"+item.id,null,409);
+    await api("ai-admin/tickets/"+item.id+"/enqueue",{},409);
+    await api(path+"/claim",{rev:j.rev},409);
+    assert.equal((await api("ai-admin/jobs/"+j.id)).job.runs,0);
+  }
+  replace.run(saved.attachments_json,item.id);
+  const head=env.FEEDBACK_BUCKET.head;
+  env.FEEDBACK_BUCKET.head=async()=>null;
+  await api(path+"/claim",{rev:j.rev},409);
+  env.FEEDBACK_BUCKET.head=head;
+  const {job,policy,lease}=await claim();
+  env.FEEDBACK_BUCKET.head=async()=>null;
+  await api(path+"/dispatch",{rev:job.rev,thread:"synthetic-run",...policy,lease},409);
+  env.FEEDBACK_BUCKET.head=head;
+  replace.run("[]",item.id);
+  await api(path+"/dispatch",{rev:job.rev,thread:"synthetic-run",...policy,lease},409);
+  assert.equal(sql.prepare("SELECT state FROM ai_jobs").get().state,"analyzing");
+  assert.deepEqual({...sql.prepare("SELECT * FROM feedback_items WHERE id=?").get(item.id)},{...saved,attachments_json:"[]"});
+});
+
+test("scan skips a full page of legacy reports and still finds a verified Bug",async()=>{
+  const {api,sql,item}=await context();
+  const insert=sql.prepare(`INSERT INTO feedback_items(id,type,plugin_id,title,description,attachments_json,created_at,updated_at)
+    SELECT ?,'bug','dye',?,'测试提交',?,created_at,updated_at FROM feedback_items WHERE id=?`);
+  for(let i=0;i<24;i++) insert.run("legacy"+i,"old"+i,"[]",item.id);
+  const log=sql.prepare("SELECT attachments_json FROM feedback_items WHERE id=?").get(item.id).attachments_json;
+  insert.run("new","new",log,item.id);
+  assert.equal((await api("ai-admin/scan",{})).created,1);
+  assert.equal(sql.prepare("SELECT count(*) n FROM ai_jobs WHERE ticket LIKE 'legacy%'").get().n,0);
+  assert.equal(sql.prepare("SELECT state FROM ai_jobs WHERE ticket='new'").get().state,"queued");
+  assert.equal(sql.prepare("SELECT count(*) n FROM feedback_items WHERE id LIKE 'legacy%' AND status='pending'").get().n,24);
 });

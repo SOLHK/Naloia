@@ -86,6 +86,65 @@ function createMockR2() {
   };
 }
 
+async function upload(env, name, content, type = "application/octet-stream", status = 201) {
+  const fd = new FormData();
+  fd.append("file", new File([content], name, { type }));
+  const res = await worker.fetch(new Request("https://example.test/api/feedback/upload", {
+    method: "POST", body: fd
+  }), env);
+  assert.equal(res.status, status);
+  return res.json();
+}
+
+test("Bug intake checks uploaded bytes and R2 metadata before insertion, suggestions stay optional", async () => {
+  const env = { DB: createTestD1(), FEEDBACK_BUCKET: createMockR2() };
+  const submit = (attachments, type = "bug") => worker.fetch(new Request("https://example.test/api/feedback", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ type, pluginId: "general", title: "合成测试", description: "仅供测试的复现步骤", attachments })
+  }), env);
+  const reject = async (attachments, pattern = /诊断/) => {
+    const response = await submit(attachments);
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, pattern);
+  };
+  await reject(undefined);
+  await reject([]);
+  await reject([{ name: "fake.log", diagnostic: true }], /附件凭证/);
+  assert.match((await upload(env, "empty.log", "", "text/plain", 400)).error, /为空/);
+  for (const args of [
+    ["screen.png", "image", "image/png"], ["movie.mov", "video", "video/quicktime"],
+    ["renamed.log", new Uint8Array([137, 80, 78, 71, 0])], ["empty.log", "   \n "],
+    ["note.txt", "打不开，请帮忙看看"], ["fake.ips", "{}"], ["notes.zip", "PK"],
+    ["fake.log", "12:00:01 ERROR synthetic", "image/jpeg"], ["report.json", '{"name":"test"}']
+  ]) {
+    const { attachment } = await upload(env, ...args);
+    assert.equal(attachment.diagnostic, false);
+    await reject([{ ...attachment, kind: "file", name: "fake.log", diagnostic: true }]);
+  }
+  assert.equal(env.DB.sqlDb.prepare("SELECT count(*) n FROM feedback_items").get().n, 0);
+  assert.equal((await submit([], "feature")).status, 201);
+  for (const [name, content] of [
+    ["sample.LOG", "2026-01-02 10:15:12.010 [DYe] synthetic"],
+    ["sample.txt", "[INFO] synthetic start\n[WARN] synthetic stop"],
+    ["sample.json", '{"level":"debug","message":"synthetic"}'],
+    ["sample.ips", '{"bug_type":"309","timestamp":"2026-01-02"}'],
+    ["sample.crash", "Exception Type: EXC_BAD_ACCESS"]
+  ]) {
+    const { attachment } = await upload(env, name, content);
+    assert.equal(attachment.diagnostic, true, name);
+    await reject([{ ...attachment, uploadToken: "0".repeat(32) }], /附件凭证/);
+    const res = await submit([{ key: attachment.key, uploadToken: attachment.uploadToken }]);
+    assert.equal(res.status, 201);
+    assert.doesNotMatch(await res.text(), /uploadToken|synthetic|EXC_BAD_ACCESS/);
+    const entry = env.FEEDBACK_BUCKET.store.get(attachment.key);
+    entry.size = 0;
+    await reject([attachment]);
+    entry.size = content.length;
+    delete entry.customMetadata.diagnostic;
+    await reject([attachment]);
+  }
+});
+
 test("inspectUploadFile validates allowed screenshots, videos, logs, and blocks unsafe/oversize files", () => {
   assert.equal(inspectUploadFile("shot.png", "image/png", 1024).kind, "image");
   assert.equal(inspectUploadFile("clip.mov", "video/quicktime", 500000).kind, "video");
@@ -368,7 +427,7 @@ test("developer login issues signed HttpOnly cookie and gates PATCH/DELETE revie
   const { attachment } = await uploadRes.json();
   assert.equal(attachment.kind, "image");
 
-  // Public user submits a bug with the uploaded attachment
+  const log = await upload(env, "layout.log", "12:01:23 [INFO] synthetic layout");
   const createRes = await handleFeedbackApi(
     new Request("https://straa.cn/api/feedback", {
       method: "POST",
@@ -380,7 +439,7 @@ test("developer login issues signed HttpOnly cookie and gates PATCH/DELETE revie
         description: "在抖音 41.5 开启液态底栏后连续快速滑动偶尔闪烁一次。",
         pluginVersion: "Dye_2.7.8",
         deviceEnv: "iOS 26.2 · 巨魔注入",
-        attachments: [attachment]
+        attachments: [attachment, log.attachment]
       })
     }),
     env

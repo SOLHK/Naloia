@@ -816,7 +816,7 @@ function buildCommandItems(query) {
       },
       {
         group: "反馈与需求",
-        title: "提交 Bug 反馈（支持截图/视频/日志）",
+        title: "提交 Bug 反馈（必传诊断日志）",
         sub: "打开反馈提交抽屉",
         keywords: "bug 反馈 报错 问题 上传 截图 视频 日志",
         action: () => {
@@ -1292,7 +1292,7 @@ function renderFeedbackGrid() {
       el("div", { className: "feedback-empty" }, [
         el("strong", { textContent: "当前筛选下没有公开的已完成反馈" }),
         el("span", {
-          textContent: "未登录也可以直接提交 Bug；登录后查看自己的反馈。匿名提交可以用回执码绑定，绑定后即可补传日志并接收站内更新。"
+          textContent: "提交 Bug 须附诊断日志。匿名提交后可用回执码绑定账号、补充材料并接收站内更新。"
         }),
         el("div", { className: "section__actions" }, [
           el("button", {
@@ -1578,14 +1578,32 @@ function setSubmitType(type) {
   if (descLabel) descLabel.textContent = isBug ? "复现步骤与详细描述 *" : "使用场景与期望效果 *";
   if (descInput) {
     descInput.placeholder = isBug
-      ? "请描述触发条件、具体现象以及是否必现…"
+      ? "例：打开阅读页，开启夜间模式后翻页。预期保持深色，实际闪白。14:30 左右，5 次中出现 2 次。"
       : "请描述你希望解决什么场景，以及期望的交互效果…";
   }
+  document.getElementById("fb-submit-subtitle").textContent = isBug
+    ? "免登录 · 缺少诊断日志将直接驳回" : "免登录 · 功能建议无需日志";
+  document.getElementById("fb-bug-guide").hidden = !isBug;
+  document.getElementById("fb-log-guide").hidden = !isBug;
+  document.getElementById("fb-upload-label").textContent = isBug ? "诊断日志（必传）" : "附件（选填）";
+  updateLogStatus();
   if (envField) envField.hidden = !isBug;
   if (verField) verField.hidden = !isBug;
 }
 
+function updateLogStatus() {
+  const status = document.getElementById("fb-log-status");
+  const valid = state.pendingAttachments.some(att => att.diagnostic === true);
+  status.hidden = state.submitType !== "bug";
+  status.textContent = valid ? "已上传诊断日志" : state.uploadingCount ? "正在检查附件…"
+    : state.pendingAttachments.some(att => att.kind === "file")
+      ? "未识别到诊断记录，请解压或重新导出后上传日志文件。"
+      : "请至少上传一份故障发生时的诊断日志。";
+  return valid;
+}
+
 function renderPendingUploads() {
+  updateLogStatus();
   const list = document.getElementById("fb-upload-list");
   if (!list) return;
   if (state.pendingAttachments.length === 0 && state.uploadingCount === 0) {
@@ -1603,7 +1621,7 @@ function renderPendingUploads() {
         el("div", { className: "upload-item__name", textContent: att.name }),
         el("div", {
           className: "upload-item__meta",
-          textContent: `${att.kind === "image" ? "截图" : att.kind === "video" ? "视频" : "文件"} · ${formatBytes(att.size)}`
+          textContent: `${att.kind === "image" ? "截图" : att.kind === "video" ? "视频" : att.diagnostic ? "诊断日志" : "文件"} · ${formatBytes(att.size)}`
         })
       ])
     );
@@ -1635,6 +1653,7 @@ function renderPendingUploads() {
 }
 
 async function uploadFeedbackFile(file) {
+  if (!file.size) throw new Error("文件为空，请重新导出后上传");
   if (file.size > 25 * 1024 * 1024) throw new Error(`${file.name} 超过 25 MB 限制`);
   const fd = new FormData();
   fd.append("file", file);
@@ -1692,9 +1711,8 @@ function openFeedbackSubmit(type = "bug") {
   if (sheet) {
     requestAnimationFrame(() => {
       updateGenericSegmentIndicator("fb-form-type-seg", "fb-form-type-indicator");
-      const titleInput = document.getElementById("fb-title");
-      if (titleInput) titleInput.focus();
-      else sheet.focus();
+      sheet.focus();
+      document.getElementById("fb-submit-form").scrollTop = 0;
     });
   }
 }
@@ -2761,6 +2779,11 @@ function initFeedbackModule() {
         return;
       }
 
+      if (payload.type === "bug" && !updateLogStatus()) {
+        document.getElementById("fb-dropzone").focus();
+        document.getElementById("fb-log-status").scrollIntoView({ block: "nearest" });
+        return;
+      }
       if (submitBtn) {
         submitBtn.disabled = true;
         submitBtn.textContent = "提交中…";

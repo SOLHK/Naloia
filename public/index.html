@@ -19,7 +19,7 @@
       })();
     </script>
     <link rel="stylesheet" href="styles/repair.css" />
-    <link rel="stylesheet" href="styles/main.css?v=20261229queue" />
+    <link rel="stylesheet" href="styles/main.css?v=20261230logs" />
   </head>
   <body>
     <header class="topbar">
@@ -231,7 +231,7 @@
                 </div>
               </div>
               <div class="frame__footer">
-                <span>支持截图、录屏视频与崩溃日志</span>
+                <span>Bug 必传日志，建议可免传</span>
                 <span>实时状态追踪</span>
               </div>
             </div>
@@ -625,7 +625,7 @@
             <h2 class="board-modal__title" id="feedback-heading">我的反馈</h2>
             <p class="board-modal__desc" id="feedback-order-desc" hidden>待确认、待补充排在已确认之前，同组未结案的按提交先后排列。</p>
             <p class="board-modal__desc" id="feedback-board-desc">
-              免登录提交 Bug（支持截图/视频/日志），登录后追踪开发进度。
+              Bug 反馈需上传诊断日志，功能建议可免传。登录后可追踪进度。
             </p>
           </div>
           <div class="board-modal__actions">
@@ -754,7 +754,7 @@
         <div class="sheet__header">
           <div>
             <h3 class="plugin-card__name" id="fb-submit-title">提交 Bug 反馈</h3>
-            <div class="plugin-card__host" id="fb-submit-subtitle">无需登录，可直接附带截图、录屏视频或日志文件</div>
+            <div class="plugin-card__host" id="fb-submit-subtitle">免登录 · 缺少诊断日志将直接驳回</div>
           </div>
           <button
             class="icon-btn icon-btn--ghost"
@@ -774,6 +774,12 @@
             <button class="segmented__btn" type="button" data-submit-type="bug" aria-pressed="true">Bug 反馈</button>
             <button class="segmented__btn" type="button" data-submit-type="feature" aria-pressed="false">功能需求</button>
           </div>
+
+          <ol class="feedback-guide" id="fb-bug-guide">
+            <li><strong>选对插件</strong>，写明宿主 App 和插件版本、设备型号、系统版本及安装或签名方式。</li>
+            <li><strong>按顺序写出操作</strong>，从哪个页面开始，启用了哪些开关，每一步点了什么。</li>
+            <li><strong>对比实际与预期</strong>，注明发生时间和频率（如 14:30 左右，试了 5 次出现 2 次）。</li>
+          </ol>
 
           <!-- Honeypot -->
           <input type="text" name="website" tabindex="-1" autocomplete="off" class="sr-only" aria-hidden="true" />
@@ -798,7 +804,7 @@
 
           <label class="field" id="fb-env-field">
             <span class="field__label">系统与环境（选填）</span>
-            <input class="input-control" id="fb-env" name="deviceEnv" type="text" maxlength="120" placeholder="例如 iOS 26.2 · 巨魔注入 / Rootless" />
+            <input class="input-control" id="fb-env" name="deviceEnv" type="text" maxlength="120" placeholder="机型 · iOS · App 版本 · 签名方式" />
           </label>
 
           <label class="field">
@@ -808,19 +814,23 @@
 
           <label class="field">
             <span class="field__label" id="fb-desc-label">复现步骤与详细描述 *</span>
-            <textarea class="textarea-control" id="fb-desc" name="description" required minlength="4" maxlength="4000" placeholder="请描述触发条件、具体现象以及是否必现…"></textarea>
+            <textarea class="textarea-control" id="fb-desc" name="description" required minlength="4" maxlength="4000" placeholder="例：打开阅读页，开启夜间模式后翻页。预期保持深色，实际闪白。14:30 左右，5 次中出现 2 次。"></textarea>
           </label>
 
           <div class="field">
-            <span class="field__label">附件上传（截图 / 录屏视频 / 日志文件）</span>
-            <div class="dropzone" id="fb-dropzone" role="button" tabindex="0" aria-label="点击或拖拽上传附件">
+            <span class="field__label" id="fb-upload-label">诊断日志（必传）</span>
+            <div class="feedback-guide" id="fb-log-guide">
+              复现后记下时间，用对应插件的导出功能将这一时段的日志存到“文件”，再在下方选择上传。ZIP 请先解压。闪退可上传对应的 iOS 崩溃报告。截图、录屏或一句话描述不能代替日志。
+            </div>
+            <div class="feedback-guide" id="fb-privacy">上传前请检查并脱敏，切勿上传账号、密码、Token、Cookie、密钥或其他隐私信息。</div>
+            <div class="dropzone" id="fb-dropzone" role="button" tabindex="0" aria-label="点击或拖拽上传附件" aria-describedby="fb-upload-label fb-privacy fb-log-status">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
                 <polyline points="17 8 12 3 7 8" />
                 <line x1="12" x2="12" y1="3" y2="15" />
               </svg>
               <span class="dropzone__title">点击选择或拖拽文件到此处</span>
-              <span class="dropzone__sub">支持 PNG/JPG/WebP、MP4/MOV 录屏、LOG/IPS/CRASH/ZIP（单个 ≤ 25 MB，最多 6 个）</span>
+              <span class="dropzone__sub">日志支持 LOG / TXT / JSON / IPS / CRASH，可附截图、录屏或 ZIP。每个 ≤ 25 MB，最多 6 个。</span>
               <input
                 type="file"
                 id="fb-file-input"
@@ -829,6 +839,7 @@
                 hidden
               />
             </div>
+            <div class="feedback-guide" id="fb-log-status" role="status" aria-live="polite"></div>
             <div class="upload-list" id="fb-upload-list"></div>
           </div>
 
@@ -1084,7 +1095,7 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite" data-visible="false"></div>
 
-    <script type="module" src="app.js?v=20261229queue"></script>
+    <script type="module" src="app.js?v=20261230logs"></script>
   </body>
 </html>
 

@@ -1,3 +1,4 @@
+import { isDiagnosticLog } from "./diagnostic-log.js";
 import { PLUGINS } from "./plugins.js";
 import {
   ATTACHMENT_RETENTION_MS,
@@ -422,7 +423,7 @@ function sanitizeFilename(filename, fallbackExt = "bin") {
 export function inspectUploadFile(filename, mimeType, size) {
   const numSize = Number(size) || 0;
   if (numSize <= 0) {
-    return { ok: false, error: "文件不能为空" };
+    return { ok: false, error: "文件为空，请重新导出后上传" };
   }
   if (numSize > MAX_FILE_BYTES) {
     return { ok: false, error: "单个文件不能超过 25 MB" };
@@ -457,7 +458,7 @@ export function inspectUploadFile(filename, mimeType, size) {
 
   return {
     ok: false,
-    error: "仅支持截图（PNG/JPG/WebP/GIF）、视频（MP4/MOV/WebM）与日志压缩包（LOG/TXT/JSON/IPS/CRASH/ZIP）"
+    error: "请上传截图、录屏、日志（LOG/TXT/JSON/IPS/CRASH）或附件（ZIP/PLIST/MD）"
   };
 }
 
@@ -784,6 +785,7 @@ export async function handleFeedbackUpload(request, env) {
 
   const uploadToken = randomHex();
   const buffer = await file.arrayBuffer();
+  const diagnostic = isDiagnosticLog(check, buffer);
   await env.FEEDBACK_BUCKET.put(key, buffer, {
     httpMetadata: {
       contentType: check.mime
@@ -791,6 +793,7 @@ export async function handleFeedbackUpload(request, env) {
     customMetadata: {
       originalName: String(file.name || safeName).slice(0, 120),
       kind: check.kind,
+      diagnostic: String(diagnostic),
       uploadToken
     }
   });
@@ -802,10 +805,25 @@ export async function handleFeedbackUpload(request, env) {
       name: String(file.name || safeName).slice(0, 120),
       mime: check.mime,
       size: buffer.byteLength,
+      diagnostic,
       kind: check.kind,
       url: `/api/feedback/media/${key}`
     }
   }, 201);
+}
+
+function verifiedDiagnostic(object) {
+  return object?.size > 0 && object.customMetadata?.kind === "file" && object.customMetadata.diagnostic === "true";
+}
+
+// A stored reference can outlive the R2 object. Check metadata only, never read the log.
+export async function diagnosticAvailable(bucket, row) {
+  if (!bucket) return false;
+  for (const att of parseStoredJson(row.attachments_json, [])) {
+    if (att?.diagnostic === true && !att.expired && typeof att.key === "string" &&
+        SAFE_MEDIA_KEY_RE.test(att.key) && !att.key.includes("..") && verifiedDiagnostic(await bucket.head(att.key))) return true;
+  }
+  return false;
 }
 
 async function readUploadedAttachments(bucket, attachments) {
@@ -826,6 +844,7 @@ async function readUploadedAttachments(bucket, attachments) {
       name: meta.originalName,
       mime: object.httpMetadata.contentType,
       kind: meta.kind,
+      diagnostic: verifiedDiagnostic(object),
       size: object.size
     });
   }
@@ -1227,6 +1246,13 @@ export async function handleFeedbackApi(request, env) {
 
     const safeAttachments = await readUploadedAttachments(env.FEEDBACK_BUCKET, rawAttachments);
     if (!safeAttachments) return jsonResponse({ error: "附件凭证无效，请重新上传" }, 400);
+
+    if (type === "bug" && !safeAttachments.some(att => att.diagnostic)) {
+      const error = safeAttachments.some(att => att.kind === "file")
+        ? "未识别到诊断记录，请解压或重新导出故障时的 LOG、TXT、JSON、IPS 或 CRASH 文件后上传。"
+        : "Bug 反馈必须上传故障时的诊断日志，截图、录屏和文字描述不能代替日志。";
+      return jsonResponse({ error }, 400);
+    }
 
     const id = randomId(type === "bug" ? "bug" : "feat");
     const trackingCode = generateTrackingCode();
