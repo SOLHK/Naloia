@@ -3,7 +3,7 @@ import { VideoError, allowedUrl, mediaExtension, normalizeVideoInput, parseHlsPl
 export { parseHlsPlaylist };
 import { extractPublicDouyinUrls, douyinVideoId } from "./douyin-public.js";
 import {issueBatchTickets, redeemBatchTicket, MAX_VIDEO_REQUEST} from "./hls-tickets.js";
-const VIDEO_BUILD = "20261227.1";
+const VIDEO_BUILD = "20261230.1";
 
 const MAX_HTML_BYTES = 2 * 1024 * 1024;
 const HLS_BATCH_SIZE = 6;

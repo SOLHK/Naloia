@@ -321,7 +321,7 @@ test("video build endpoint requires developer session and exposes synchronized b
   const cookie=await login();
   const response=await worker.fetch(new Request(path,{headers:{cookie}}),env);
   assert.equal(response.status,200);
-  assert.deepEqual(await response.json(),{isAdmin:true,version:"20261227.1"});
+  assert.deepEqual(await response.json(),{isAdmin:true,version:"20261230.1"});
   assert.equal(response.headers.get("cache-control"),"private, no-store");
 });
 

@@ -5,7 +5,7 @@ import {
 import { repairCenter } from "./repair-center.js?v=20261230local";
 import { initRewardDialogs, showFeedbackSuccess } from "./reward.js";
 import { normalizeVideoInput, mediaExtension, readBytes } from "./video-helpers.js?v=20261227fast";
-import { resolveBrowserHls, downloadBrowserHls, downloadWorkerBatches } from "./video-native.js?v=20261227fast";
+import { MAX_BROWSER_BYTES, resolveBrowserHls, downloadBrowserHls, downloadWorkerBatches } from "./video-native.js?v=20261227fast";
 
 const state = {
   plugins: [],
@@ -2251,6 +2251,7 @@ let savedVideoObjectUrl;
 function clearSavedVideoUrl() {
   if (savedVideoObjectUrl) URL.revokeObjectURL(savedVideoObjectUrl);
   savedVideoObjectUrl = null;
+  document.getElementById("save-video-mp4")?.remove();
 }
 function updateVideoToolUI(isAdmin) {
   const panel = document.getElementById("developer-video-tool");
@@ -2278,8 +2279,8 @@ async function ensureVideoAdmin(signal) {
     showToast("开发者会话已过期，请重新登录");
     throw new Error("请重新登录开发者");
   }
-  if (!response.ok || !data.isAdmin || data.version !== "20261227.1") {
-    throw new Error("视频工具前后端版本未同步，请稍后刷新官网（需要 20261227.1）");
+  if (!response.ok || !data.isAdmin || data.version !== "20261230.1") {
+    throw new Error("视频工具前后端版本未同步，请稍后刷新官网（需要 20261230.1）");
   }
 }
 
@@ -2334,12 +2335,7 @@ async function downloadWorkerHls(source, signal, status) {
   });
 }
 
-async function downloadHls(source, button, status) {
-  if (!state.isAdmin || videoDownloadController) return;
-  const controller = new AbortController();
-  videoDownloadController = controller;
-  button.disabled = true;
-  const signal = controller.signal;
+async function fetchHls(source, signal, status) {
   const direct = async () => {
     const plan = source.localPlan || await resolveBrowserHls(source.url,signal);
     const startedAt = performance.now();
@@ -2353,34 +2349,76 @@ async function downloadHls(source, button, status) {
       return readBytes(response,16*1024*1024);
     });
   };
+  status.textContent = "正在读取 M3U8 清单…";
+  try {
+    return source.localPlan ? await direct() : await downloadWorkerHls(source,signal,status);
+  } catch (firstError) {
+    if (signal.aborted || !state.isAdmin || firstError.status === 413 || firstError.upstreamStatus === 429 || firstError.status === 429 || /256 MB/.test(firstError.message)) throw firstError;
+    status.textContent = source.localPlan ? "浏览器直连失败，尝试服务器下载…" : "服务器下载失败，尝试浏览器直连…";
+    try {
+      return source.localPlan ? await downloadWorkerHls(source,signal,status) : await direct();
+    } catch (secondError) {
+      throw new Error(`下载失败：${firstError.message}；备用方式：${secondError.message}`);
+    }
+  }
+}
+
+async function remuxMp4(blob, signal, status) {
+  signal.throwIfAborted();
+  status.textContent = "正在生成 MP4…";
+  const worker = new Worker(new URL("./video-mp4.js?v=20261230.1", import.meta.url), {type:"module"});
+  let abort;
+  try {
+    return await new Promise((resolve,reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener("abort",abort,{once:true});
+      worker.onerror = () => reject(new Error("MP4 转换器加载或运行失败，请刷新后重试。"));
+      worker.onmessage = ({data}) => {
+        if (data.error) reject(new Error(data.error));
+        else if (data.mp4) resolve(data.mp4);
+        else status.textContent = `正在生成 MP4 · ${data.progress}%`;
+      };
+      worker.postMessage(blob);
+    });
+  } finally {
+    signal.removeEventListener("abort",abort);
+    worker.terminate();
+  }
+}
+
+async function downloadMp4(source, button, status) {
+  if (!state.isAdmin || videoDownloadController) return;
+  const controller = new AbortController();
+  videoDownloadController = controller;
+  button.disabled = true;
+  clearSavedVideoUrl();
+  const signal = controller.signal;
   try {
     await ensureVideoAdmin(signal);
-    status.textContent = "正在读取 M3U8 清单…";
-    let result;
-    try {
-      result = source.localPlan ? await direct() : await downloadWorkerHls(source,signal,status);
-    } catch (firstError) {
-      if (signal.aborted || !state.isAdmin || firstError.status === 413 || firstError.upstreamStatus === 429 || firstError.status === 429 || /256 MB/.test(firstError.message)) throw firstError;
-      status.textContent = source.localPlan ? "浏览器直连失败，尝试服务器下载…" : "服务器下载失败，尝试浏览器直连…";
-      try {
-        result = source.localPlan ? await downloadWorkerHls(source,signal,status) : await direct();
-      } catch (secondError) {
-        throw new Error(`下载失败：${firstError.message}；备用方式：${secondError.message}`);
-      }
+    let blob;
+    if (source.format === "HLS") {
+      ({blob} = await fetchHls(source,signal,status));
+    } else {
+      status.textContent = "正在下载视频…";
+      const response = await videoPost("/api/admin/video/download",{url:source.url},signal);
+      blob = new Blob([await readBytes(response,MAX_BROWSER_BYTES)],{type:"video/mp2t"});
     }
+    const mp4 = await remuxMp4(blob,signal,status);
     if (signal.aborted || !state.isAdmin) return;
-    clearSavedVideoUrl();
-    const url = URL.createObjectURL(result.blob);
+    const url = URL.createObjectURL(mp4);
     savedVideoObjectUrl = url;
-    const link = el("a",{href:url,download:"naloia-video.ts"});
-    document.body.append(link);
+    // Keep the same link for a second tap if iOS blocks the automatic download.
+    const link = el("a",{id:"save-video-mp4",href:url,download:"naloia-video.mp4",
+      className:"btn btn--primary btn--sm",textContent:"保存 MP4 视频"});
+    document.getElementById("developer-video-results").append(link);
     link.click();
-    link.remove();
-    // A manual second tap works if iOS suppresses the automatic click after a long fetch.
-    const manual = el("a",{href:url,download:"naloia-video.ts",className:"btn btn--primary btn--sm",textContent:"保存 TS 文件"});
-    document.getElementById("developer-video-results").append(manual);
-    setTimeout(() => { if (savedVideoObjectUrl === url) clearSavedVideoUrl(); manual.remove(); }, 300000);
-    status.textContent = `已合并 ${result.segmentCount} 个分片 · ${formatBytes(result.bytes)}，可点击保存 TS 文件。`;
+    status.textContent = `MP4 已生成 · ${formatBytes(mp4.size)}。若未自动下载，请点“保存 MP4 视频”。`;
+    setTimeout(() => {
+      if (savedVideoObjectUrl === url) {
+        clearSavedVideoUrl();
+        status.textContent = "保存链接已过期，请重新下载。";
+      }
+    }, 300000);
   } catch (error) {
     if (!signal.aborted && state.isAdmin) status.textContent = error.message || "下载失败，请重新解析";
   } finally {
@@ -2407,6 +2445,8 @@ function initVideoTool() {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (!state.isAdmin) return;
+    clearSavedVideoUrl();
+    videoDownloadController?.abort();
     videoResolveController?.abort();
     const controller = new AbortController();
     videoResolveController = controller;
@@ -2458,11 +2498,11 @@ function initVideoTool() {
             el("p", { className: "field__hint", textContent: new URL(source.url).hostname })
           ])
         ]);
-        if (source.format === "HLS" && source.downloadable) {
+        if (["HLS","TS"].includes(source.format) && source.downloadable) {
           const downloadBtn = el("button", {
             type: "button", className: "btn btn--primary btn--sm",
-            textContent: "下载 TS 视频",
-            onClick: () => downloadHls(source, downloadBtn, status)
+            textContent: "下载 MP4 视频",
+            onClick: () => downloadMp4(source, downloadBtn, status)
           });
           row.append(downloadBtn);
           if (source.segmentCount) row.firstElementChild.append(
