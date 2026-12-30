@@ -4,8 +4,8 @@ import {
 } from "./feedback-status.js";
 import { repairCenter } from "./repair-center.js?v=20261230local";
 import { initRewardDialogs, showFeedbackSuccess } from "./reward.js";
-import { normalizeVideoInput, mediaExtension, readBytes } from "./video-helpers.js?v=20261227fast";
-import { MAX_BROWSER_BYTES, resolveBrowserHls, downloadBrowserHls, downloadWorkerBatches } from "./video-native.js?v=20261227fast";
+import { normalizeVideoInput, mediaExtension, readBytes } from "./video-helpers.js?v=20261230speed";
+import { MAX_BROWSER_BYTES, resolveBrowserHls, downloadBrowserHls, downloadWorkerBatches } from "./video-native.js?v=20261230speed";
 
 const state = {
   plugins: [],
@@ -2279,8 +2279,8 @@ async function ensureVideoAdmin(signal) {
     showToast("开发者会话已过期，请重新登录");
     throw new Error("请重新登录开发者");
   }
-  if (!response.ok || !data.isAdmin || data.version !== "20261230.1") {
-    throw new Error("视频工具前后端版本未同步，请稍后刷新官网（需要 20261230.1）");
+  if (!response.ok || !data.isAdmin || data.version !== "20261230.2") {
+    throw new Error("视频工具前后端版本未同步，请稍后刷新官网（需要 20261230.2）");
   }
 }
 
@@ -2305,9 +2305,9 @@ async function videoPost(endpoint, body, signal) {
   return response;
 }
 
-function formatVideoProgress(label,count,total,bytes,startedAt) {
+function formatVideoProgress(label,count,total,bytes,startedAt,rate) {
   const seconds = Math.max((performance.now()-startedAt)/1000,0.1);
-  return `${label} ${Math.floor(count/total*100)}% · ${count}/${total} 分片 · ${formatBytes(bytes) || "0 KB"} · ${formatBytes(bytes/seconds) || "0 KB"}/s`;
+  return `${label} ${Math.floor(count/total*100)}% · ${count}/${total} 分片 · ${formatBytes(bytes) || "0 KB"} · ${formatBytes(rate ?? bytes/seconds) || "0 KB"}/s`;
 }
 
 async function downloadWorkerHls(source, signal, status) {
@@ -2339,8 +2339,8 @@ async function fetchHls(source, signal, status) {
   const direct = async () => {
     const plan = source.localPlan || await resolveBrowserHls(source.url,signal);
     const startedAt = performance.now();
-    return downloadBrowserHls(plan,signal,(count,total,bytes) => {
-      status.textContent = formatVideoProgress("并行下载",count,total,bytes,startedAt);
+    return downloadBrowserHls(plan,signal,(count,total,bytes,route,rate) => {
+      status.textContent = formatVideoProgress(route,count,total,bytes,startedAt,rate);
     }, fetch, async (segment, signal) => {
       const key = segment.key ? {
         url:segment.key.url,iv:[...segment.key.iv].map(x=>x.toString(16).padStart(2,"0")).join("")

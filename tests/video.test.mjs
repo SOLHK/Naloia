@@ -321,7 +321,7 @@ test("video build endpoint requires developer session and exposes synchronized b
   const cookie=await login();
   const response=await worker.fetch(new Request(path,{headers:{cookie}}),env);
   assert.equal(response.status,200);
-  assert.deepEqual(await response.json(),{isAdmin:true,version:"20261230.1"});
+  assert.deepEqual(await response.json(),{isAdmin:true,version:"20261230.2"});
   assert.equal(response.headers.get("cache-control"),"private, no-store");
 });
 
@@ -545,4 +545,67 @@ test("explicit source throttling never switches to proxy to ignore long retry-af
     direct++;return new Response(null,{status:429,headers:{"retry-after":"120"}});
   },async()=>{fallback++;return tsPacket(0);}),/429/);
   assert.equal(direct,1);assert.equal(fallback,0);
+});
+
+test("slow direct connections add the relay without refetching completed or active segments",async t=>{
+  t.mock.timers.enable({apis:["setInterval"]});
+  const seen=[], routes=new Set();
+  const stalled=Promise.withResolvers();
+  const ready=Promise.withResolvers();
+  const result=downloadBrowserHls(syntheticPlan(20),undefined,(_n,_count,_bytes,route)=>routes.add(route),
+    async url=>{
+      const i=parseInt(new URL(url).pathname.slice(1));
+      seen.push(i);
+      await stalled.promise;
+      return new Response(tsPacket(i));
+    },async segment=>{
+      const i=parseInt(new URL(segment.url).pathname.slice(1));
+      seen.push(i);
+      if(i===19)ready.resolve();
+      return tsPacket(i);
+    });
+  assert.equal(seen.length,8);
+  t.mock.timers.tick(3000);
+  await ready.promise;
+  stalled.resolve();
+  const {blob}=await result;
+  assert.equal(new Set(seen).size,20);
+  assert.equal(seen.length,20);
+  assert.ok(routes.has("直连 + 中转"));
+  assert.deepEqual(new Uint8Array(await blob.arrayBuffer()),new Uint8Array(Array.from({length:20},(_,i)=>[...tsPacket(i)]).flat()));
+});
+
+test("a failed relay probe only returns its own segment to direct download",async t=>{
+  t.mock.timers.enable({apis:["setInterval"]});
+  const stalled=Promise.withResolvers();
+  let relay=0, direct=0;
+  const result=downloadBrowserHls(syntheticPlan(18),undefined,()=>{},async()=>{
+    direct++;
+    await stalled.promise;
+    return new Response(tsPacket(1));
+  },async()=>{relay++;throw new TypeError("unreachable");});
+  t.mock.timers.tick(3000);
+  stalled.resolve();
+  assert.equal((await result).bytes,18*188);
+  assert.equal(relay,1);
+  assert.equal(direct,18);
+});
+
+test("continuously arriving bytes keep a slow segment alive past 25s",async t=>{
+  t.mock.timers.enable({apis:["setTimeout"]});
+  let calls=0;
+  const result=await downloadBrowserHls(syntheticPlan(1),undefined,()=>{},async (_url,{signal})=>{
+    calls++;
+    let left=3;
+    return new Response(new ReadableStream({
+      pull(controller){
+        if (!left--) return controller.close();
+        t.mock.timers.tick(12000);
+        assert.equal(signal.aborted,false);
+        controller.enqueue(tsPacket(4));
+      }
+    },{highWaterMark:0}));
+  });
+  assert.equal(result.bytes,3*188);
+  assert.equal(calls,1);
 });

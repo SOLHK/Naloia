@@ -115,7 +115,7 @@ export async function parseHlsPlaylist(text, pageUrl, env) {
   return {segments, duration, fingerprint:[...new Uint8Array(digest)].map(b=>b.toString(16).padStart(2,"0")).join("")};
 }
 
-export async function readBytes(response, max) {
+export async function readBytes(response, max, onChunk) {
   if (Number(response.headers.get("content-length")) > max) {
     await cancelBody(response); throw new VideoError("分片大小超过限制",413);
   }
@@ -130,6 +130,7 @@ export async function readBytes(response, max) {
       size += value.length;
       if (size > max) throw new VideoError("分片大小超过限制",413);
       parts.push(value);
+      onChunk?.(value.length);
     }
   } finally { try { await reader.cancel(); } catch {} }
   if (parts.length === 1) return parts[0];
@@ -141,6 +142,7 @@ export async function readBytes(response, max) {
 
 
 // Bounded parallel work with ordered results; abort sibling requests on failure.
+// A dynamic limit can call pump when extra capacity becomes available mid-request.
 export async function mapConcurrent(items, limit, signal, task) {
   if (signal?.aborted) throw signal.reason;
   const controller = new AbortController();
@@ -159,7 +161,7 @@ export async function mapConcurrent(items, limit, signal, task) {
     const abort = () => fail(signal.reason);
     function pump() {
       if(done)return;
-      const cap=Math.max(1,Math.floor(typeof limit==="function"?limit():limit));
+      const cap=Math.max(1,Math.floor(typeof limit==="function"?limit(pump):limit));
       while(!done && next<items.length && active<cap){
         const index=next++;
         active++;
