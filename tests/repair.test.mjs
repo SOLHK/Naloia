@@ -17,7 +17,7 @@ async function context() {
       let params=[];
       return {bind(...p){params=p;return this;},first:async()=>stmt.get(...params),all:async()=>({results:stmt.all(...params)}),
         run:async()=>({meta:stmt.run(...params)})};
-    },async batch(stmts){sql.exec("BEGIN");for(const s of stmts)await s.run();sql.exec("COMMIT");}}};
+    },async batch(stmts){sql.exec("BEGIN");const rows=[];for(const s of stmts)rows.push(await s.run());sql.exec("COMMIT");return rows;}}};
   const origin="https://naloia.com";
   let cookie="";
   async function api(path,data,status=200) {
@@ -260,4 +260,203 @@ test("scan skips a full page of legacy reports and still finds a verified Bug",a
   assert.equal(sql.prepare("SELECT count(*) n FROM ai_jobs WHERE ticket LIKE 'legacy%'").get().n,0);
   assert.equal(sql.prepare("SELECT state FROM ai_jobs WHERE ticket='new'").get().state,"queued");
   assert.equal(sql.prepare("SELECT count(*) n FROM feedback_items WHERE id LIKE 'legacy%' AND status='pending'").get().n,24);
+});
+
+async function localCase(t) {
+  const ctx=await context();
+  const {api,env,j}=ctx;
+  const origin="https://naloia.com", url=origin+"/api/dot/";
+  const request=async(path,body,cookie="",token="",from=origin)=>{
+    const res=await worker.fetch(new Request(url+path,{method:"POST",headers:{origin:from,cookie,
+      "content-type":"application/json",...(token&&{authorization:"Bearer "+token})},body:JSON.stringify(body)}),env);
+    return {status:res.status,data:await res.json(),cookie:res.headers.get("set-cookie")?.split(";")[0]};
+  };
+  async function pair() {
+    const init=await request("pair",{});
+    await api("dot/approve-device",init.data);
+    return (await request("activate",{},init.cookie)).cookie;
+  }
+  const cookie=await pair();
+  const path="local/"+j.id;
+  const input={thread:"synthetic-thread",base,ownerRef:"synthetic-owner",confirmed:true,model:"gpt-6.3-astra",
+    effort:"high",tier:"standard",plugin:"dye",ticket:j.ticket,rev:j.rev};
+  const result={sha,version:"3.4.5",tests:"合成行为回归，未真机验收",plan:"修正模拟布局边界"};
+  const post=async(body,code=200,session=cookie)=>{
+    const r=await request(path,{...input,...body},session);
+    assert.equal(r.status,code,JSON.stringify(r.data));
+    return r.data;
+  };
+  const gh={test:base,main:"c".repeat(40),calls:[],conclusion:"success",status:"completed",mutate:()=>{}};
+  const original=globalThis.fetch;
+  t.after(()=>{globalThis.fetch=original;});
+  env.GITHUB_TOKEN="read-only";
+  globalThis.fetch=async (url,init)=>{
+    assert.equal(init.method,"GET");
+    assert.equal(init.headers.Authorization,"Bearer read-only");
+    assert.ok(url.startsWith("https://api.github.com/repos/SOLHK/DYe/"));
+    const u=new URL(url), p=u.pathname.split("DYe/")[1];
+    gh.calls.push(p);
+    const now=new Date(Date.now()+1000).toISOString();
+    const tag="Dye_3.4.5", project={full_name:"SOLHK/DYe"};
+    let body;
+    if(p.startsWith("git/ref/")){
+      const ref=p.slice(8);
+      body={ref:"refs/"+ref,object:{type:"commit",sha:ref==="heads/test"?gh.test:ref==="heads/main"?gh.main:sha}};
+    } else if(p.startsWith("compare/")) {
+      const start=p.slice(8,48);
+      body={status:start===gh.main?"diverged":"ahead",merge_base_commit:{sha:start},total_commits:1,
+        commits:[{sha,parents:[{sha:base}]}],files:[{filename:"control",patch:"-Version: 3.4.4\n+Version: 3.4.5"}]};
+    } else if(p==="actions/workflows/build.yml/runs"){
+      const commit=u.searchParams.get("head_sha");
+      body={workflow_runs:[{head_sha:commit,id:commit===sha?23:22,run_attempt:1,
+        path:".github/workflows/build.yml",event:"push",head_branch:"test",repository:project,head_repository:project,
+        created_at:commit===sha?now:"2025-01-01T00:00:00Z",updated_at:new Date(Date.now()+60000).toISOString(),status:gh.status,conclusion:gh.conclusion}]};
+    } else if(p==="releases/tags/"+tag) {
+      body={prerelease:true,draft:false,tag_name:tag,assets:["arm64","arm64e"].map(arch=>({
+        name:tag+"_"+arch+".dylib",size:100,state:"uploaded",created_at:now}))};
+    } else assert.fail(p);
+    gh.mutate(p,body);
+    return Response.json(body);
+  };
+  const row=()=>ctx.sql.prepare("SELECT * FROM feedback_items WHERE id=?").get(j.ticket);
+  const job=()=>ctx.sql.prepare("SELECT * FROM ai_jobs WHERE id=?").get(j.id);
+  return {...ctx,request,pair,cookie,localPath:path,input,result,post,gh,row,job};
+}
+
+test("paired local start, progress, CI and pending acceptance are separate from cloud approval",async t=>{
+  const {post,pair,gh,job,row,api,path,result,sql,j,env}=await localCase(t);
+  const start=await post({action:"start"});
+  assert.equal(start.state,"local_work");
+  assert.equal(JSON.parse(row().review_json).status,"in_progress");
+  assert.equal((await api("dot/status")).used,1);
+  await post({action:"start"},409);
+  const progress={action:"progress",rev:start.rev,note:"正在执行合成回归"};
+  await post(progress,409,await pair());
+  await post({...progress,thread:"different-thread"},409);
+  await post({...progress,base:"d".repeat(40)},409);
+  await api(path+"/report",{...report,rev:start.rev},409);
+  const second=await post(progress);
+  assert.match(row().dev_note,/合成回归/);
+  gh.test=sha;
+  gh.status="in_progress";
+  const sync={action:"sync",...result};
+  const building=await post({...sync,rev:second.rev});
+  assert.equal(building.state,"local_ci");
+  gh.status="completed";gh.conclusion="failure";
+  const failed=await post({...sync,rev:building.rev});
+  assert.equal(failed.state,"local_failed");
+  assert.equal(JSON.parse(row().review_json).status,"in_progress");
+  gh.conclusion="success";
+  const done=await post({...sync,rev:failed.rev});
+  assert.equal(done.state,"local_ready");
+  assert.equal(done.report.packages.length,2);
+  assert.equal(done.report.startedAt,start.report.startedAt);
+  assert.equal(done.report.verified,undefined);
+  assert.equal(done.report.reproduced,undefined);
+  assert.equal(done.report.deviceAccepted,false);
+  assert.equal(job().lease,"");
+  assert.equal(job().decision,"");
+  assert.equal(job().rev,done.rev);
+  assert.match(row().dev_note,/待真机验收/);
+  assert.equal(JSON.parse(row().review_json).history.length,5);
+  assert.equal(JSON.parse(row().review_json).status,"ready_for_release");
+  assert.equal(sql.prepare("SELECT count(*) n FROM ai_audit WHERE actor LIKE 'local-%'").get().n,5);
+  await post({...sync,rev:done.rev},409);
+  await api("ai-admin/jobs/"+j.id+"/decision",{action:"approve",rev:done.rev,ticket:j.ticket,sha},409);
+  const before=gh.calls.length;
+  await maintain(env);
+  assert.equal(gh.calls.length,before);
+});
+
+test("local backfill binds exact historical test build, never claims a legacy job or reads attachments",async t=>{
+  const {post,gh,row,job,sql,env,j,result,api}=await localCase(t);
+  sql.prepare("UPDATE feedback_items SET attachments_json='[]' WHERE id=?").run(j.ticket);
+  await post({action:"start"},409);
+  env.FEEDBACK_BUCKET.head=()=>assert.fail("unexpected attachment read");
+  gh.test="d".repeat(40);
+  const sync=await post({action:"backfill",...result});
+  assert.equal(sync.report.backfill,true);
+  assert.equal(sync.report.startedAt,undefined);
+  assert.equal(job().runs,0);
+  assert.equal(job().lease,"");
+  assert.equal((await api("dot/status")).used,0);
+  assert.equal(JSON.parse(row().review_json).history.length,1);
+  assert.match(row().dev_note,/补录/);
+  assert.equal(sql.prepare("SELECT dev_note FROM feedback_items WHERE type='feature'").get().dev_note,"");
+  assert.equal(gh.calls.filter(p=>p.startsWith("actions/")).length,2);
+});
+
+test("local entry refuses bearer, key login, foreign origin, wrong identity, stale quota and cloud leases",async t=>{
+  const {post,request,cookie,localPath,env,input,gh,claim,sql,j,api}=await localCase(t);
+  const body={...input,action:"start"};
+  assert.equal((await request(localPath,body,"",env.DOT_TOKEN)).status,403);
+  assert.equal((await request(localPath,body,cookie,"","https://example.test")).status,401);
+  const direct=await request("login",{},"",env.DOT_TOKEN);
+  await post(body,403,direct.cookie);
+  await api("ai-admin/"+localPath,body,403);
+  for(const bad of [{model:"other"},{effort:"low"},{tier:"fast"},{confirmed:false},{ownerRef:""},{base:"abc"},
+    {plugin:"honggo"},{verified:true},{reproduced:true},{thread:""}]) await post({...body,...bad},400);
+  await post({...body,ticket:"bug_wrong"},409);
+  assert.equal(gh.calls.length,0);
+  await post({...body,base:"b".repeat(40)},409);
+  sql.exec("UPDATE ai_settings SET daily=0");
+  await post(body,409);
+  sql.exec("UPDATE ai_settings SET daily=4");
+  const c=await claim();
+  await post({...body,rev:c.job.rev},409);
+  sql.exec("UPDATE ai_jobs SET expires=1");
+  await post({...body,rev:c.job.rev},409);
+  assert.equal(sql.prepare("SELECT state FROM ai_jobs WHERE id=?").get(j.id).state,"analyzing");
+  sql.exec("UPDATE ai_settings SET enabled=0");
+  await post(body,423);
+});
+
+test("unproved test results never mutate the job or ticket",async t=>{
+  const {post,gh,job,row,result,sql}=await localCase(t);
+  const before=job(), feedback=row(), body={...result,action:"backfill"};
+  gh.test=sha;
+  for(const bad of [{sha:base},{sha:"deadbeef"},{version:"3.4"},{tests:""}]) await post({...body,...bad},400);
+  await post({...body,version:"3.4.6"},409);
+  gh.main=sha;await post(body,409);gh.main="c".repeat(40);
+  for(const change of [
+    (p,b)=>{if(p.startsWith("actions/")) b.workflow_runs[0].head_branch="main";},
+    (p,b)=>{if(p.startsWith("actions/")) b.workflow_runs[0].head_repository.full_name="other/fork";},
+    (p,b)=>{if(p.startsWith("actions/")) b.workflow_runs[0].head_sha="f".repeat(40);},
+    (p,b)=>{if(p.startsWith("actions/")) b.workflow_runs[0].status="queued";},
+    (p,b)=>{if(p.startsWith("actions/")) b.workflow_runs[0].conclusion="failure";},
+    (p,b)=>{if(p.startsWith("compare/")) b.status="behind";},
+    (p,b)=>{if(p.startsWith("git/ref/tags")) b.object.sha=base;},
+    (p,b)=>{if(p.startsWith("releases/")) b.prerelease=false;},
+    (p,b)=>{if(p.startsWith("releases/")) b.assets[1].name=b.assets[0].name;},
+    (p,b)=>{if(p.startsWith("releases/")) b.assets[1].created_at="2100-01-01T00:00:00Z";},
+    (p,b)=>{if(p.startsWith("releases/")) b.assets[1].size=0;}
+  ]) {gh.mutate=change;await post(body,409);}
+  assert.deepEqual(job(),before);
+  assert.deepEqual(row(),feedback);
+  gh.mutate=p=>{if(p.startsWith("releases/")) sql.exec("UPDATE ai_settings SET enabled=0,rev=rev+1");};
+  await post(body,409);
+  assert.deepEqual(job(),before);
+  assert.deepEqual(row(),feedback);
+});
+
+test("local work cannot resume after expiry, session revocation or a concurrent ticket edit",async t=>{
+  const {post,sql,job,row,gh,result,j}=await localCase(t);
+  const start=await post({action:"start"});
+  const sync={...result,action:"sync",rev:start.rev};
+  gh.test=sha;
+  sql.exec("UPDATE ai_jobs SET expires=unixepoch()-1");
+  await post(sync,409);
+  sql.exec("UPDATE ai_jobs SET expires=unixepoch()+100");
+  const unchanged=job();
+  gh.mutate=p=>{
+    if(p.startsWith("releases/")) sql.prepare("UPDATE feedback_items SET updated_at='newer' WHERE id=?").run(j.ticket);
+  };
+  await post(sync,409);
+  assert.deepEqual(job(),unchanged);
+  assert.equal(row().updated_at,"newer");
+  sql.prepare("UPDATE feedback_items SET updated_at=? WHERE id=?").run(unchanged.source,j.ticket);
+  gh.mutate=p=>{if(p.startsWith("releases/")) sql.exec("DELETE FROM dot_sessions");};
+  await post(sync,409);
+  assert.deepEqual(job(),unchanged);
+  assert.equal(JSON.parse(row().review_json).history.length,1);
 });

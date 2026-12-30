@@ -1,3 +1,4 @@
+import { localRepair } from "./local-repair.js";
 import { dotSession, sessionLease } from "./dot-session.js";
 import { simulate } from "./dot-simulation.js";
 import { diagnosticAvailable, isAdminRequest, serializeFeedbackRow } from "./feedback.js";
@@ -33,7 +34,7 @@ const requireLog = async (db,id) => {
   if (!await one(db,`SELECT id FROM feedback_items WHERE id=? AND ${hasLog}`,id))
     fail(409,"缺少可验证的诊断日志，请补传后再处理");
 };
-const usage = "SELECT count(*) FROM ai_audit WHERE state='analyzing' AND actor='claim' AND at>=unixepoch('now','start of day')";
+const usage = "SELECT count(*) FROM ai_audit WHERE ((state='analyzing' AND actor='claim') OR actor='local-start') AND at>=unixepoch('now','start of day')";
 const safe = (s,n=600) => String(s??"").slice(0,n)
   .replace(/(?:https?:\/\/|www\.)[^\s]+|[\w.+-]+@[\w.-]+|@[a-z0-9_]+|\b(?:\d[ -]?){8,}\b|(?:\d{1,3}\.){3}\d{1,3}|[a-f0-9-]{30,}/gi,"[隐藏]")
   .replace(/(?:authorization|password|cookie|token|bearer|secret|api[_-]?key|账号|密码|手机号|微信号|邮箱)["'\s:=：]+[^\r\n]+/gi,"[隐藏]");
@@ -189,11 +190,11 @@ async function route(req,env) {
   }
   const b=post ? await req.json().catch(()=>null) : {};
   if (!b || typeof b!=="object" || Array.isArray(b) || JSON.stringify(b).length>12000) fail(400,"参数无效");
-  let session,expires;
+  let session,expires,paired;
   if(dot) {
     const auth=await dotSession(req,env,op,b,!!token,headers,fail);
     if(auth instanceof Response) return auth;
-    ({session,expires}=auth);
+    ({session,expires,paired}=auth);
   }
   if (bot && op==="next" && post) {
     const job=await one(db,`UPDATE ai_jobs SET notified=unixepoch()+600,sends=sends+1 WHERE id=(
@@ -217,7 +218,7 @@ async function route(req,env) {
   }
   if(bot) fail(403,"范围受限");
   const cfg=await settings(db);
-  if (!post && op==="status") return json({...cfg,policy,expires,used:(await one(db,usage.replace("count(*)","count(*) AS n"))).n,canMerge:!!env.AI_TEST_TOKEN});
+  if (!post && op==="status") return json({...cfg,policy,expires,paired,used:(await one(db,usage.replace("count(*)","count(*) AS n"))).n,canMerge:!!env.AI_TEST_TOKEN});
   if (admin && post && op==="settings") {
     if(typeof b.enabled!=="boolean" || !Array.isArray(b.plugins) || !b.plugins.every(p=>repo(p)) ||
        ![15,30,60,120,360,720,1440].includes(b.minutes) || !Number.isInteger(b.daily) || b.daily<0 || b.daily>50 ||
@@ -237,6 +238,11 @@ async function route(req,env) {
     return json(await simulate(env,id,b,session,fail));
   }
   if(dot && !cfg.enabled) fail(423,"自动修复已暂停");
+  if(op==="local") {
+    if(!dot || !session || !paired) fail(403,"本地同步仅限已配对浏览器。旧会话请重新配对");
+    if(!post || !/^[a-f0-9]{20}$/.test(id) || url.pathname!=="/api/dot/local/"+id) fail(400,"任务路径无效");
+    return json(await localRepair(env,id,b,{session,cfg,policy,fail,safe,usage,hasLog}));
+  }
   const limit=Number(url.searchParams.get("limit")||20);
   if (!Number.isInteger(limit)||limit<1||limit>50) fail(400,"分页参数无效");
   const cursor=url.searchParams.get("cursor")||"";

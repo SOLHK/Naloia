@@ -2,7 +2,7 @@ import { feedbackTime, localDeadline, loadFeedback } from "./feedback-view.js";
 import {
   ATTACHMENT_RETENTION_DAYS, ATTACHMENT_RETENTION_MS, ATTACHMENTS_EXPIRED_MESSAGE, FEEDBACK_STATUS_LABELS
 } from "./feedback-status.js";
-import { repairCenter } from "./repair-center.js";
+import { repairCenter } from "./repair-center.js?v=20261230local";
 import { initRewardDialogs, showFeedbackSuccess } from "./reward.js";
 import { normalizeVideoInput, mediaExtension, readBytes } from "./video-helpers.js?v=20261227fast";
 import { resolveBrowserHls, downloadBrowserHls, downloadWorkerBatches } from "./video-native.js?v=20261227fast";
@@ -79,6 +79,14 @@ const PLUGIN_LABELS = {
 
 const STATUS_META = Object.fromEntries(Object.entries(FEEDBACK_STATUS_LABELS)
   .map(([value, label]) => [value, { label, cls: `fb-status--${value}` }]));
+
+const LOCAL_REPAIR_LABELS = {
+  local_work: "本地修复中", local_ci: "测试版构建中", local_failed: "测试版构建未通过", local_ready: "测试版已出，待真机验收"
+};
+function feedbackLabel(item) {
+  const last = item.history?.at(-1);
+  return LOCAL_REPAIR_LABELS[last?.localState] || STATUS_META[item.status]?.label || STATUS_META.pending.label;
+}
 
 const PRIORITY_LABELS = { normal: "普通", low: "低", high: "高", urgent: "紧急" };
 const STATUS_FILTER = document.getElementById("feedback-status-filter");
@@ -1355,7 +1363,7 @@ function renderFeedbackGrid() {
           textContent: isBug ? "Bug" : "功能需求"
         }),
         el("span", { className: "fb-badge fb-badge--plugin", textContent: pluginLabel }),
-        el("span", { className: `fb-badge ${statusMeta.cls}`, textContent: statusMeta.label })
+        el("span", { className: `fb-badge ${statusMeta.cls}`, textContent: feedbackLabel(item) })
       ];
       const ageLabel = state.isAdmin && item.openDays >= 3 ? `已提交 ${item.openDays} 天` : "";
       if (ageLabel) {
@@ -1759,7 +1767,7 @@ function renderFeedbackDetail() {
       textContent: isBug ? "Bug" : "功能需求"
     }),
     el("span", { className: "fb-badge fb-badge--plugin", textContent: pluginLabel }),
-    el("span", { className: `fb-badge ${statusMeta.cls}`, textContent: statusMeta.label })
+    el("span", { className: `fb-badge ${statusMeta.cls}`, textContent: feedbackLabel(item) })
   ]);
   if (item.publicOnly) {
     bodyEl.replaceChildren(badgeRow, ...(item.devUpdatedAt ? [
@@ -1897,7 +1905,7 @@ function renderFeedbackDetail() {
     const history = [...item.history].reverse().map(event =>
       el("div", { className: "dev-reply-box" }, [
         el("time", { className: "dev-reply-box__label", datetime: event.at, textContent: feedbackTime(event.at) }),
-        el("strong", { textContent: `${STATUS_META[event.status]?.label || event.status} · ${PRIORITY_LABELS[event.priority] || "普通"}优先级` }),
+        el("strong", { textContent: `${LOCAL_REPAIR_LABELS[event.localState] || STATUS_META[event.status]?.label || event.status} · ${PRIORITY_LABELS[event.priority] || "普通"}优先级` }),
         event.deadline ? el("span", { textContent: `计划完成时间 ${feedbackTime(event.deadline)}（本地时间）` }) : null,
         event.rejectionReason ? el("span", { textContent: `驳回原因：${event.rejectionReason}` }) : null,
         event.note ? el("span", { textContent: event.note }) : null

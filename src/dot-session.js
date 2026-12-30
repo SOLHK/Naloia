@@ -37,7 +37,11 @@ export async function dotSession(req,env,op,b,bearer,headers,fail) {
       const accepted=await db.prepare("DELETE FROM dot_sessions WHERE fingerprint=? AND state='approved' AND expires>unixepoch() RETURNING fingerprint").bind(fingerprint).first();
       if(!accepted) fail(403,"设备尚未获准或配对已过期");
     }
-    const nonce=random()+random(), id=await digest(secret,nonce);
+    // Legacy active rows did not distinguish pair activation from direct key login.
+    // Authenticate the origin of newly paired nonces without changing existing sessions.
+    const seed=random();
+    const nonce=seed+(activate ? (await digest(secret,"paired:"+seed)).slice(0,32) : random());
+    const id=await digest(secret,nonce);
     await db.batch([
       db.prepare("DELETE FROM dot_sessions WHERE expires<=unixepoch()"),
       db.prepare("INSERT INTO dot_sessions VALUES(?,'active',?)").bind(id,now()+lifetime)
@@ -54,7 +58,8 @@ export async function dotSession(req,env,op,b,bearer,headers,fail) {
   }
   const row=await db.prepare("SELECT expires FROM dot_sessions WHERE fingerprint=? AND state='active' AND expires>unixepoch()").bind(session).first();
   if(!row) fail(401,"会话已过期");
-  return {session,expires:row.expires};
+  const paired=nonce.slice(32)===(await digest(secret,"paired:"+nonce.slice(0,32))).slice(0,32);
+  return {session,expires:row.expires,paired};
 }
 
 export async function sessionLease(env,session,id,run) {
