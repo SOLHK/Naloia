@@ -1,3 +1,4 @@
+import { crc32, deflateRawSync } from "node:zlib";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -687,4 +688,123 @@ test("user registration, optional anonymous submission claim, and developer upda
     env
   );
   assert.equal(goodLogin.status, 200);
+});
+
+const ts = 1730000000;
+const dyeSession = { schemaVersion: "dykiller.debug-session.v2", journalStatus: "recording",
+  currentSession: { sessionID: "synthetic" }, previousSessions: [], metricKitCrashes: [] };
+const wechatText = "WeChatStyle 1.2.3\r\nWeChat 8.0.1 (123)\r\niOS 18\r\nExported synthetic\r\n\r\nCurrent session\r\n[2026-01-01 12:13:14.123 +0800] refreshRate export setting=1";
+const honggo = { schema: 2, plugin: "Honggo", version: "1.0.0", sessions: [{ session: "test", startedAt: ts }],
+  events: [{ time: ts, event: "scene.capture", session: "test", fields: {} }] };
+
+test("synthetic plugin exports, legacy records, Unicode and Apple reports qualify by content", async () => {
+  const env = { FEEDBACK_BUCKET: createMockR2() };
+  for (const [name, bytes, mime] of [
+    ["crash-session.json", JSON.stringify(dyeSession)],
+    ["previous-session-diagnostics.json", JSON.stringify({schemaVersion:"dykiller.previous-session-diagnostics.v1",retainedSessions:1,sessions:[{sessionID:"synthetic"}]})],
+    ["network.JSONL", JSON.stringify({ ts, method: "GET", category: "test", status: 200 }), "application/jsonl"],
+    ["interaction-animations.ndjson", '\uFEFF' + [{ ts, domain:"ui",event:"open" },{ts,event:"close"}].map(r=>JSON.stringify(r)).join("\n"),"application/x-ndjson"],
+    ["frame-trace.jsonl", JSON.stringify({ ts, seq: 2, mediaTs: 12, dtMs: 16, expectedMs: 16 })],
+    ["hitches-stalls.jsonl", JSON.stringify({ ts, kind:"main_thread_stall",tier:"freeze_250ms" })],
+    ["Honggo-log-0000000001-test.json", JSON.stringify({...honggo,events:undefined,snapshot:"x".repeat(140000)}).slice(0,-1)+',"events":'+JSON.stringify(honggo.events)+'}',"application/json"],
+    ["legacy.json", JSON.stringify(honggo.events)],
+    ["load-diagnostics.json",JSON.stringify({sessionId:"synthetic",startedAt:ts,stages:[{stage:"load",time:ts}]})],
+    ["legacy-fqx.json",JSON.stringify({pluginVersion:"1.0.0",recordCount:1,entries:[{timestamp:ts,sequence:1,stage:"send"}]})],
+    ["freeze-snapshots.json",JSON.stringify([{sessionID:"synthetic",capturedAt:ts,stallDelayMs:350,mainThreadBacktrace:[]}])],
+    ["番茄 诊断 (1).JSON", JSON.stringify({recordCount:1,diagnosticsHub:{hubVersion:2},entries:[
+      {timestamp:ts,hubSeq:1,sessionId:"synthetic",category:"test",event:"test",data:{}}]},null,2)],
+    ["WeChatStyle-1.2.3-test.txt", wechatText, "text/plain"],
+    ["WeChatStyle-legacy.txt", Buffer.from("\uFEFF"+wechatText,"utf16le")],
+    ["WeChatStyle-legacy.txt", Buffer.from("\uFEFF"+wechatText,"utf16le").swap16()],
+    ["日志", Buffer.from(wechatText,"utf16le"), "application/octet-stream"],
+    ["报告.. (1).ips.synced", '\uFEFF{"bug_type":"309","timestamp":"2026-01-01"}\n{\n "threads":[]\n}'],
+    ["报告.crash","Incident Identifier: SAMPLE\nThread 1 Crashed:\n0  Synthetic 0x000000"]
+  ]) {
+    const { attachment } = await upload(env,name,bytes,mime);
+    assert.equal(attachment.diagnosticStatus,"verified", name);
+    assert.ok(!attachment.key.includes(".."));
+    assert.equal(attachment.diagnostic,true);
+  }
+});
+
+// Minimal ZIP32 with raw DEFLATE, matching the DYe writer. No real archives or log files.
+function dyeZip(session, declaredSize) {
+  const files = [["diagnostics/crash-session.json",session],["manifest.json",{schemaVersion:"dykiller.debug.v3",pluginName:"Dye",dykillerVersion:"1.0.0"}]];
+  const locals = [], directory = [];
+  let offset = 0;
+  for (const [path,obj] of files) {
+    const raw = Buffer.from(JSON.stringify(obj)), data = deflateRawSync(raw);
+    const local = Buffer.alloc(30 + path.length);
+    local.writeUInt32LE(0x04034b50);
+    local.writeUInt16LE(20,4);
+    local.writeUInt16LE(0x800,6);
+    local.writeUInt16LE(8,8);
+    local.writeUInt32LE(crc32(raw),14);
+    local.writeUInt32LE(data.length,18);
+    local.writeUInt32LE(declaredSize ?? raw.length,22);
+    local.writeUInt16LE(path.length,26);
+    local.write(path,30);
+    const entry = Buffer.alloc(46 + path.length);
+    entry.writeUInt32LE(0x02014b50);
+    local.copy(entry,6,4,30);
+    entry.writeUInt32LE(offset,42);
+    entry.write(path,46);
+    directory.push(entry);
+    locals.push(local,data);
+    offset += local.length + data.length;
+  }
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50);
+  end.writeUInt16LE(files.length,8);
+  end.writeUInt16LE(files.length,10);
+  end.writeUInt32LE(Buffer.concat(directory).length,12);
+  end.writeUInt32LE(offset,16);
+  return Buffer.concat([...locals,...directory,end]);
+}
+
+test("review-only samples survive upload and submit without trusting the client or leaking bytes", async () => {
+  const env = { DB: createTestD1(), FEEDBACK_BUCKET: createMockR2() };
+  const submit = attachments => worker.fetch(new Request("https://example.test/api/feedback", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ type:"bug",pluginId:"dye",title:"测试记录",description:"合成测试反馈",attachments })
+  }),env);
+  for (const [name,bytes] of [
+    ["Dye-Debug-test.zip",dyeZip(dyeSession)],
+    ["legacy.log","2026-01-01 10:00:01 +0800 synthetic start\n2026-01-01 10:00:02 +0800 synthetic stop"],
+    ["partial.json",'{"entries":[{"timestamp":1730000000,"event":"synthetic"'],
+    ["legacy.json",JSON.stringify({records:[{date:ts,action:"synthetic"}]})],
+    ["old.log",Buffer.concat([Buffer.from(wechatText),Buffer.from([0xff])])],
+    ["large.json",JSON.stringify({snapshot:"x".repeat(350000),events:honggo.events})],
+    ["damaged.jsonl",JSON.stringify({ts,event:"synthetic"})+"\n{"]]) {
+    const { attachment } = await upload(env,name,bytes);
+    assert.equal(attachment.diagnosticStatus,"review",name);
+    assert.equal(attachment.diagnostic,false);
+    const res = await submit([{...attachment,diagnostic:true,diagnosticStatus:"verified"}]);
+    assert.equal(res.status,201);
+    const {item} = await res.json();
+    assert.equal(item.logReview,true);
+    assert.equal(item.status,"pending");
+    assert.equal(item.attachments[0].diagnostic,false);
+    assert.doesNotMatch(JSON.stringify(item),/synthetic|uploadToken/);
+    const entry = env.FEEDBACK_BUCKET.store.get(attachment.key);
+    entry.size = 0;
+    assert.equal((await submit([attachment])).status,400);
+  }
+  for (const [name,bytes,reason] of [
+    ["fake.log","[DYe] test\n[Honggo] test",/没有有效/],
+    ["fake.json",'{"diagnostic":true,"diagnosticStatus":"review"}',/没有有效/],
+    ["fake.ips",'{"bug_type":false,"os_version":true}',/没有有效/],
+    ["fake.json",'{"schemaVersion":"dykiller.debug-session.v2"}',/没有有效/],
+    ["renamed.log","GIF89a\n12:00:00 INFO synthetic",/图片/],
+    ["broken.json","{bad json",/完整/],["broken.log",new Uint8Array([0xfe,0xfc]),/编码/],
+    ["blank.log","\uFEFF  \r\n",/为空/],
+    ["fake.zip",dyeZip({diagnostic:true}),/解压/],
+    ["truncated.zip",dyeZip(dyeSession).subarray(0,90),/解压/],
+    ["oversize.zip",dyeZip(dyeSession,42),/解压/]
+  ]) {
+    const {attachment} = await upload(env,name,bytes);
+    const res = await submit([{...attachment,diagnosticStatus:"review",diagnostic:true}]);
+    assert.equal(res.status,400,name);
+    assert.match((await res.json()).error,reason,name);
+  }
 });

@@ -225,7 +225,7 @@ test("unverified tickets and existing jobs stay out of Dot, without rejecting or
   const replace=sql.prepare("UPDATE feedback_items SET attachments_json=? WHERE id=?");
   const log=JSON.parse(saved.attachments_json)[0];
   for(const evidence of [[],[{expired:true}],[{...log,diagnostic:undefined}],[{...log,size:0}],
-    [{...log,kind:"image"}],[{...log,expired:true}],["bad metadata"]]) {
+    [{...log,diagnostic:false,diagnosticStatus:"review"}],[{...log,kind:"image"}],[{...log,expired:true}],["bad metadata"]]) {
     replace.run(JSON.stringify(evidence),item.id);
     assert.equal((await api("dot/tickets")).items.length,0);
     assert.equal((await api("dot/jobs")).items.length,0);
@@ -582,4 +582,20 @@ test("historical backfill rejects pre-approval builds, failed CI, bad assets and
   assert.equal(job().lease,"other");
   assert.equal(job().state,"analyzing");
   assert.deepEqual(row(),before[1]);
+});
+
+test("a real upload with ambiguous log evidence stays pending across scans and cannot be enqueued",async()=>{
+  const {env,api,sql}=await context();
+  const data=new FormData();
+  data.append("file",new File(['{"entries":[{"timestamp":1730000000,"event":"synthetic"'],"partial.json"));
+  const {attachment}=await (await worker.fetch(new Request("https://example.test/api/feedback/upload",{method:"POST",body:data}),env)).json();
+  const {item}=await api("feedback",{type:"bug",pluginId:"dye",title:"合成记录",description:"不完整的合成日志",attachments:[attachment]},201);
+  assert.equal(item.logReview,true);
+  const row=()=>sql.prepare("SELECT * FROM feedback_items WHERE id=?").get(item.id);
+  const before=row();
+  assert.equal((await api("ai-admin/scan",{})).created,0);
+  await api("dot/tickets/"+item.id,null,409);
+  await api("ai-admin/tickets/"+item.id+"/enqueue",{},409);
+  assert.equal(sql.prepare("SELECT count(*) n FROM ai_jobs WHERE ticket=?").get(item.id).n,0);
+  assert.deepEqual(row(),before);
 });

@@ -1,3 +1,4 @@
+import { logRequirement } from "./diagnostic-status.js";
 import { feedbackTime, localDeadline, loadFeedback } from "./feedback-view.js";
 import {
   ATTACHMENT_RETENTION_DAYS, ATTACHMENT_RETENTION_MS, ATTACHMENTS_EXPIRED_MESSAGE, FEEDBACK_STATUS_LABELS
@@ -36,6 +37,7 @@ const state = {
   submitType: "bug",
   pendingAttachments: [],
   uploadingCount: 0,
+  uploadError: "",
   activeFeedbackId: null,
   adminLoginOpen: false,
   userAuthOpen: false,
@@ -84,6 +86,7 @@ const LOCAL_REPAIR_LABELS = {
   local_work: "本地修复中", local_ci: "测试版构建中", local_failed: "测试版构建未通过", local_ready: "测试版已出，待真机验收"
 };
 function feedbackLabel(item) {
+  if (item.logReview) return "日志待人工核实";
   const last = item.history?.at(-1);
   return LOCAL_REPAIR_LABELS[last?.localState] || STATUS_META[item.status]?.label || STATUS_META.pending.label;
 }
@@ -1601,13 +1604,11 @@ function setSubmitType(type) {
 
 function updateLogStatus() {
   const status = document.getElementById("fb-log-status");
-  const valid = state.pendingAttachments.some(att => att.diagnostic === true);
+  const result = logRequirement(state.pendingAttachments);
   status.hidden = state.submitType !== "bug";
-  status.textContent = valid ? "已上传诊断日志" : state.uploadingCount ? "正在检查附件…"
-    : state.pendingAttachments.some(att => att.kind === "file")
-      ? "未识别到诊断记录，请解压或重新导出后上传日志文件。"
-      : "请至少上传一份故障发生时的诊断日志。";
-  return valid;
+  status.textContent = state.uploadingCount ? "正在上传并检查附件…" :
+    state.uploadError ? [state.uploadError, result.accepted ? result.message : ""].join(" ") : result.message;
+  return result.accepted && !state.uploadingCount;
 }
 
 function renderPendingUploads() {
@@ -1629,7 +1630,7 @@ function renderPendingUploads() {
         el("div", { className: "upload-item__name", textContent: att.name }),
         el("div", {
           className: "upload-item__meta",
-          textContent: `${att.kind === "image" ? "截图" : att.kind === "video" ? "视频" : att.diagnostic ? "诊断日志" : "文件"} · ${formatBytes(att.size)}`
+          textContent: `${att.kind === "image" ? "截图" : att.kind === "video" ? "视频" : att.diagnostic ? "诊断日志" : att.diagnosticStatus === "review" ? "待核实日志" : "文件"} · ${formatBytes(att.size)}`
         })
       ])
     );
@@ -1643,6 +1644,7 @@ function renderPendingUploads() {
         textContent: "×",
         onClick: () => {
           state.pendingAttachments.splice(idx, 1);
+          state.uploadError = "";
           renderPendingUploads();
         }
       })
@@ -1665,9 +1667,12 @@ async function uploadFeedbackFile(file) {
   if (file.size > 25 * 1024 * 1024) throw new Error(`${file.name} 超过 25 MB 限制`);
   const fd = new FormData();
   fd.append("file", file);
-  const res = await fetch("/api/feedback/upload", { method: "POST", body: fd });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || `上传失败 (${res.status})`);
+  const res = await fetch("/api/feedback/upload", { method: "POST", body: fd }).catch(() => null);
+  if (!res) throw new Error("上传中断，请检查网络后重试。");
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.attachment?.uploadToken || !data.attachment.key) {
+    throw new Error(data?.error || `未能确认上传结果（${res.status}），请重新上传。`);
+  }
   return data.attachment;
 }
 
@@ -1676,25 +1681,19 @@ async function handleSelectedFiles(fileList) {
   if (files.length === 0) return;
 
   const remaining = 6 - state.pendingAttachments.length - state.uploadingCount;
-  if (remaining <= 0) {
-    showToast("最多只能上传 6 个附件");
-    return;
-  }
-
-  const batch = files.slice(0, remaining);
+  state.uploadError = files.length > remaining ? "最多 6 个附件，超出的文件未上传。请移除多余附件后重试。" : "";
+  if (state.uploadError) showToast(state.uploadError);
+  const batch = files.slice(0, Math.max(0, remaining));
+  state.uploadingCount += batch.length;
+  updateLogStatus();
   for (const file of batch) {
-    if (file.size > 25 * 1024 * 1024) {
-      showToast(`${file.name} 超过 25 MB 限制`);
-      continue;
-    }
-
-    state.uploadingCount += 1;
     renderPendingUploads();
 
     try {
       state.pendingAttachments.push(await uploadFeedbackFile(file));
     } catch (err) {
-      showToast(err.message || "附件上传失败");
+      state.uploadError = err.message || "附件上传失败，请重试。";
+      showToast(state.uploadError);
     } finally {
       state.uploadingCount = Math.max(0, state.uploadingCount - 1);
       renderPendingUploads();
@@ -2848,11 +2847,13 @@ function initFeedbackModule() {
 
         form.reset();
         state.pendingAttachments = [];
+        state.uploadError = "";
         renderPendingUploads();
         closeFeedbackSubmit();
         const code = data.item && data.item.trackingCode ? data.item.trackingCode : "";
         if (code) saveTrackingCode(code);
         showFeedbackSuccess(code, Boolean(data.item?.isMine));
+        if (data.item?.logReview) document.getElementById("feedback-success-message").prepend("日志待人工核实。");
         await fetchFeedbackList();
       } catch (err) {
         showToast(err.message || "提交失败，请重试");
